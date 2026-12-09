@@ -1,0 +1,16 @@
+/target/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.xlsx
+*.xls
+*.csv
+*.camt
+*.bak
+/backups/
+/imports/
+/.env
+.env.*
+!.env.example
