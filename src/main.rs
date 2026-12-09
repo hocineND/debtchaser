@@ -1,4 +1,5 @@
 mod storage;
+mod ledger;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = storage::default_database_path()?;
