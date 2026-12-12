@@ -696,13 +696,11 @@ impl App {
             ].spacing(8)).padding(16).style(container::rounded_box).width(Length::Fill));
         }
 
-        let mut editor = column![
-            self.debt_form(),
-            self.payment_form(),
-        ].spacing(16).width(Length::FillPortion(2));
+        let mut editor = column![].spacing(16).width(Length::FillPortion(2));
         if self.editing_debt.is_some() {
             editor = editor.push(self.debt_edit_form());
         }
+        editor = editor.push(self.payment_form()).push(self.debt_form());
         row![
             list.width(Length::FillPortion(3)),
             editor,
@@ -837,6 +835,12 @@ impl App {
             ].spacing(10),
             text("Newest payment dates first · All amounts in EUR").size(12),
         ].spacing(12).width(Length::Fill);
+        if self.correcting_payment.is_some() {
+            content = content.push(self.correction_form());
+        }
+        if self.pending_reversal.is_some() {
+            content = content.push(self.reversal_form());
+        }
         let mut visible = 0;
         for payment in self.payments.iter().filter(|payment| {
             (self.show_reversed || payment.reversed_at.is_none()) &&
@@ -891,12 +895,6 @@ impl App {
                 text("No transactions found").size(20),
                 text("Payments appear here after you record installments."),
             ].spacing(8)).style(container::rounded_box).padding(20));
-        }
-        if self.correcting_payment.is_some() {
-            content = content.push(self.correction_form());
-        }
-        if self.pending_reversal.is_some() {
-            content = content.push(self.reversal_form());
         }
         content.into()
     }
