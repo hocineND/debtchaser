@@ -6,6 +6,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("../migrations/002_history.sql")),
     (3, include_str!("../migrations/003_payment_corrections.sql")),
     (4, include_str!("../migrations/004_legacy_import.sql")),
+    (5, include_str!("../migrations/005_bank_import.sql")),
 ];
 
 pub fn default_database_path() -> io::Result<PathBuf> {
@@ -58,10 +59,10 @@ mod tests {
         ).unwrap();
         assert_eq!(count, 1);
         let versions: i64 = db.query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0)).unwrap();
-        assert_eq!(versions, 4);
+        assert_eq!(versions, 5);
         drop(db);
         let db = open(&path).unwrap();
         let versions_again: i64 = db.query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0)).unwrap();
-        assert_eq!(versions_again, 4);
+        assert_eq!(versions_again, 5);
     }
 }
