@@ -67,14 +67,50 @@ pub fn record_payment(db: &mut Connection, debt_id: i64, amount_cents: i64, paid
 }
 pub fn reverse_payment(db: &mut Connection, payment_id: i64) -> Result<bool> {
     let tx = db.transaction()?;
-    let changed = tx.execute("UPDATE payments SET reversed_at=CURRENT_TIMESTAMP WHERE id=?1 AND reversed_at IS NULL", [payment_id])?;
+    let debt_id: Option<i64> = tx.query_row(
+        "SELECT debt_id FROM payments WHERE id = ?1 AND reversed_at IS NULL",
+        [payment_id], |r| r.get(0),
+    ).optional()?;
+    let Some(debt_id) = debt_id else { return Ok(false); };
+    tx.execute(
+        "UPDATE payments SET reversed_at = CURRENT_TIMESTAMP WHERE id = ?1 AND reversed_at IS NULL",
+        [payment_id],
+    )?;
+    // A reversal can turn a settled archived debt into an outstanding one.
+    // Reopen both the debt and its person in the same transaction.
+    tx.execute("UPDATE debts SET archived = 0 WHERE id = ?1 AND archived = 1", [debt_id])?;
+    tx.execute(
+        "UPDATE people SET archived = 0
+         WHERE id = (SELECT person_id FROM debts WHERE id = ?1) AND archived = 1",
+        [debt_id],
+    )?;
     tx.commit()?;
-    Ok(changed == 1)
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reversing_a_settled_archived_payment_reopens_the_debt_and_person() {
+        use crate::catalog::{set_debt_archived, set_person_archived};
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::storage::open(&dir.path().join("reopen.sqlite3")).unwrap();
+        let person = create_person(&db, "Fictional Example").unwrap();
+        let debt = create_debt(&db, person, Direction::IOwe, 1_000, "2026-12-01", "").unwrap();
+        let payment = record_payment(&mut db, debt, 1_000, "2026-12-02", Method::Cash, "").unwrap();
+        set_debt_archived(&mut db, debt, true).unwrap();
+        set_person_archived(&mut db, person, true).unwrap();
+        assert!(reverse_payment(&mut db, payment).unwrap());
+        assert_eq!(balance(&db, debt).unwrap().unwrap().remaining_cents, 1_000);
+        let archived: (i64, i64) = db.query_row(
+            "SELECT d.archived, p.archived FROM debts d
+             JOIN people p ON p.id = d.person_id WHERE d.id = ?1",
+            [debt], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(archived, (0, 0));
+    }
+
     #[test]
     fn installments_and_reversal() {
         let dir = tempfile::tempdir().unwrap();
