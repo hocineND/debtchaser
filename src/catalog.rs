@@ -28,9 +28,9 @@ pub struct DebtRow {
     pub archived: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DebtSort { Person, OpenedOn, Principal, Remaining }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortOrder { Asc, Desc }
 
 #[derive(Debug)]
