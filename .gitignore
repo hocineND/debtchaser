@@ -29,3 +29,11 @@ restore-pending.flag
 restore-staged.sqlite3
 restore-previous.sqlite3
 restore-invalid-*.sqlite3
+
+# SQLite sidecars and generated build output
+*.sqlite3-*
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+/dist/
+*.log
