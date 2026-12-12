@@ -787,4 +787,168 @@ impl App {
         ].spacing(9)).padding(18).style(container::rounded_box)
             .width(Length::Fill).into()
     }
+    fn person_edit_form(&self) -> Element<'_, Message> {
+        container(column![
+            text("Edit person").size(20),
+            text("Name").size(13),
+            text_input("Name", &self.person_edit_name)
+                .on_input(Message::PersonEditName).padding(10),
+            text("Notes").size(13),
+            text_input("Optional notes", &self.person_edit_notes)
+                .on_input(Message::PersonEditNotes).padding(10),
+            row![
+                button("Cancel").on_press(Message::CancelPersonEdit).style(button::secondary),
+                button("Save changes").on_press(Message::SavePersonEdit).style(button::primary),
+            ].spacing(8),
+        ].spacing(10)).padding(18).style(container::rounded_box)
+            .width(Length::Fill).into()
+    }
+
+    fn debt_edit_form(&self) -> Element<'_, Message> {
+        container(column![
+            text("Edit debt").size(20),
+            text("Original amount (EUR)").size(13),
+            text_input("1.234,56", &self.debt_edit_amount)
+                .on_input(Message::DebtEditAmount).padding(10),
+            text("Opening date").size(13),
+            text_input("DD.MM.YYYY", &self.debt_edit_date)
+                .on_input(Message::DebtEditDate).padding(10),
+            text("Description").size(13),
+            text_input("What was this for?", &self.debt_edit_description)
+                .on_input(Message::DebtEditDescription).padding(10),
+            text("The original amount cannot be less than the sum already paid.").size(12),
+            row![
+                button("Cancel").on_press(Message::CancelDebtEdit).style(button::secondary),
+                button("Save changes").on_press(Message::SaveDebtEdit).style(button::primary),
+            ].spacing(8),
+        ].spacing(10)).padding(18).style(container::rounded_box)
+            .width(Length::Fill).into()
+    }
+
+    fn transactions_screen(&self) -> Element<'_, Message> {
+        let search = self.history_search.trim().to_lowercase();
+        let mut content = column![
+            row![
+                text_input("Search people, methods, dates, or notes...", &self.history_search)
+                    .on_input(Message::HistorySearch).padding(10)
+                    .width(Length::Fill),
+                button(if self.show_reversed { "Hide reversed" } else { "Show reversed" })
+                    .on_press(Message::ToggleReversed).style(button::secondary),
+            ].spacing(10),
+            text("Newest payment dates first · All amounts in EUR").size(12),
+        ].spacing(12).width(Length::Fill);
+        let mut visible = 0;
+        for payment in self.payments.iter().filter(|payment| {
+            (self.show_reversed || payment.reversed_at.is_none()) &&
+            (search.is_empty() || format!(
+                "{} {} {} {} {} {}",
+                payment.person_name,
+                PaymentMethod::from(payment.method),
+                payment.paid_on,
+                locale::german_date(&payment.paid_on),
+                payment.notes,
+                payment.amount_cents,
+            ).to_lowercase().contains(search.as_str()))
+        }) {
+            visible += 1;
+            let status = if payment.reversed_at.is_some() { "Reversed" } else { "Active" };
+            let mut card = column![
+                row![
+                    text(payment.person_name.as_str()).size(18).width(Length::Fill),
+                    text(locale::euro(payment.amount_cents)).size(19),
+                ].spacing(10),
+                row![
+                    text(if payment.direction == Direction::IOwe {
+                        "I repaid"
+                    } else { "I received" }).size(12),
+                    text(format!("{} · {}", locale::german_date(&payment.paid_on),
+                        PaymentMethod::from(payment.method))).size(12),
+                    text(status).size(12),
+                ].spacing(14),
+            ].spacing(8);
+            if !payment.notes.is_empty() {
+                card = card.push(text(payment.notes.as_str()).size(13));
+            }
+            if let Some(replaces_id) = payment.replaces_payment_id {
+                card = card.push(text(format!("Corrected installment #{}", replaces_id)).size(12));
+            }
+            if payment.reversed_at.is_some() {
+                card = card.push(text(format!("Reason: {}", payment.reversal_reason)).size(12));
+            } else {
+                card = card.push(row![
+                    button("Correct").on_press(Message::StartCorrection(payment.id))
+                        .style(button::secondary),
+                    button("Reverse").on_press(Message::RequestReversal(payment.id))
+                        .style(button::secondary),
+                ].spacing(8));
+            }
+            content = content.push(
+                container(card).padding(16).style(container::rounded_box).width(Length::Fill)
+            );
+        }
+        if visible == 0 {
+            content = content.push(container(column![
+                text("No transactions found").size(20),
+                text("Payments appear here after you record installments."),
+            ].spacing(8)).style(container::rounded_box).padding(20));
+        }
+        if self.correcting_payment.is_some() {
+            content = content.push(self.correction_form());
+        }
+        if self.pending_reversal.is_some() {
+            content = content.push(self.reversal_form());
+        }
+        content.into()
+    }
+
+    fn correction_form(&self) -> Element<'_, Message> {
+        let choices = vec![
+            PaymentMethod::Sparkasse,
+            PaymentMethod::Revolut,
+            PaymentMethod::Cash,
+            PaymentMethod::Other,
+        ];
+        container(column![
+            text("Correct installment").size(20),
+            text("The original remains in history, marked reversed. A replacement is created atomically.")
+                .size(12),
+            text("Correct amount (EUR)").size(13),
+            text_input("1.234,56", &self.correction_amount)
+                .on_input(Message::CorrectionAmount).padding(10),
+            text("Payment date").size(13),
+            text_input("DD.MM.YYYY", &self.correction_date)
+                .on_input(Message::CorrectionDate).padding(10),
+            text("Payment method").size(13),
+            pick_list(choices, Some(self.correction_method), Message::CorrectionMethod)
+                .width(Length::Fill),
+            text("Notes").size(13),
+            text_input("Optional transaction notes", &self.correction_notes)
+                .on_input(Message::CorrectionNotes).padding(10),
+            text("Reason for correction (required)").size(13),
+            text_input("e.g. entered the wrong amount", &self.correction_reason)
+                .on_input(Message::CorrectionReason).padding(10),
+            row![
+                button("Cancel").on_press(Message::CancelCorrection).style(button::secondary),
+                button("Save correction").on_press(Message::SaveCorrection).style(button::primary),
+            ].spacing(8),
+        ].spacing(9)).padding(20).style(container::rounded_box)
+            .width(Length::Fill).into()
+    }
+
+    fn reversal_form(&self) -> Element<'_, Message> {
+        container(column![
+            text("Reverse this installment?").size(20),
+            text("This changes the outstanding debt balance. The transaction remains in the audit history.")
+                .size(12),
+            text("Reason (required)").size(13),
+            text_input("e.g. transfer was entered twice", &self.reversal_reason)
+                .on_input(Message::ReversalReason).padding(10),
+            row![
+                button("Cancel").on_press(Message::CancelReversal).style(button::secondary),
+                button("Confirm reversal").on_press(Message::ConfirmReversal).style(button::primary),
+            ].spacing(8),
+        ].spacing(9)).padding(20).style(container::rounded_box)
+            .width(Length::Fill).into()
+    }
+
 }
