@@ -112,6 +112,7 @@ fn read_debts(range: &Range<Data>, sheet: &str, dir: Direction) -> Result<Vec<Ol
     let total=col(&cols,&["TOTALPAID","RETURNED"]);
     let remain=col(&cols,&["REMAINING","STILLOWED"]);
     let note=col(&cols,&["NOTES"]);
+    let scheduled=col(&cols,&["NEXTPAYMENT","DUEDATE"]);
     let mut list=Vec::new();
     for (i,row) in range.rows().enumerate().skip(heading+1) {
         let person=value(at(row,Some(namecol)));
@@ -131,9 +132,17 @@ fn read_debts(range: &Range<Data>, sheet: &str, dir: Direction) -> Result<Vec<Ol
             .map_err(|e|format!("{location}: {e}"))?;
         let stated_remaining=remain.map(|i|money(at(row,Some(i)))).transpose()
             .map_err(|e|format!("{location}: {e}"))?;
+        let mut description=value(at(row,note));
+        let planned=at(row,scheduled);
+        if !matches!(planned,Data::Empty) && !value(planned).is_empty() {
+            let item=date(planned).map(|d|locale::german_date(&d))
+                .unwrap_or_else(|_|value(planned));
+            if !description.is_empty() { description.push_str(" | "); }
+            description.push_str(&format!("Legacy due/next payment: {item}"));
+        }
         list.push(OldDebt{
             person,direction:dir,principal,opening_paid,
-            description:value(at(row,note)),location,
+            description,location,
             previous_column:previous.is_some(),stated_paid,stated_remaining,
         });
     }
