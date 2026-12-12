@@ -11,7 +11,7 @@ impl Direction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method { Sparkasse, Revolut, Cash, Other }
 impl Method {
-    fn as_str(self) -> &'static str { match self { Self::Sparkasse => "sparkasse", Self::Revolut => "revolut", Self::Cash => "cash", Self::Other => "other" } }
+    pub(crate) fn as_str(self) -> &'static str { match self { Self::Sparkasse => "sparkasse", Self::Revolut => "revolut", Self::Cash => "cash", Self::Other => "other" } }
     pub(crate) fn from_db(value: &str) -> Result<Self> {
         match value {
             "sparkasse" => Ok(Self::Sparkasse),
