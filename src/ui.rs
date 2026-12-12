@@ -519,24 +519,26 @@ impl App {
                     Err(error) => self.notice = Some(format!("Nothing imported: {error}")),
                 }
             }
-            Message::ExportDebts | Message::ExportPayments => {
-                let is_debt = matches!(message, Message::ExportDebts);
-                let name = if is_debt { "debtchaser-debts.csv" } else { "debtchaser-payments.csv" };
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name(name)
-                    .add_filter("CSV file", &["csv"])
-                    .save_file() {
-                    let result: Result<(), String> = (|| {
-                        let db = self.db.as_ref().ok_or("Database is unavailable".to_owned())?;
-                        let bytes = if is_debt { export::debts_csv(db)? } else { export::payments_csv(db)? };
-                        export::save(&path, &bytes)
-                    })();
-                    self.notice = Some(match result {
-                        Ok(()) => "CSV export saved locally.".into(),
-                        Err(error) => format!("CSV export failed: {error}"),
-                    });
-                }
-            }
+            Message::ExportDebts => self.export_csv(true),
+            Message::ExportPayments => self.export_csv(false),
+        }
+    }
+
+    fn export_csv(&mut self, debts: bool) {
+        let filename = if debts { "debtchaser-debts.csv" } else { "debtchaser-payments.csv" };
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(filename)
+            .add_filter("CSV file", &["csv"])
+            .save_file() {
+            let result: Result<(), String> = (|| {
+                let db = self.db.as_ref().ok_or("Database is unavailable".to_owned())?;
+                let bytes = if debts { export::debts_csv(db)? } else { export::payments_csv(db)? };
+                export::save(&path, &bytes)
+            })();
+            self.notice = Some(match result {
+                Ok(()) => "CSV export saved locally.".into(),
+                Err(error) => format!("CSV export failed: {error}"),
+            });
         }
     }
 
