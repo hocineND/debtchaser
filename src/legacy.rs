@@ -117,7 +117,9 @@ fn read_debts(range: &Range<Data>, sheet: &str, dir: Direction) -> Result<Vec<Ol
         let person=value(at(row,Some(namecol)));
         let location=format!("{sheet}, row {}",i+1);
         if person.is_empty() {
-            if money(at(row,Some(principal))).unwrap_or(0)!=0 {
+            let orphan=money(at(row,Some(principal)))
+                .map_err(|e|format!("{location}: invalid unnamed amount: {e}"))?;
+            if orphan!=0 {
                 return Err(format!("{location}: amount without person"));
             }
             continue;
