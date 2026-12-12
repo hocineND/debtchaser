@@ -8,10 +8,19 @@ impl Direction {
         match value { "i_owe" => Ok(Self::IOwe), "owed_to_me" => Ok(Self::OwedToMe), _ => Err(rusqlite::Error::InvalidQuery) }
     }
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method { Sparkasse, Revolut, Cash, Other }
 impl Method {
     fn as_str(self) -> &'static str { match self { Self::Sparkasse => "sparkasse", Self::Revolut => "revolut", Self::Cash => "cash", Self::Other => "other" } }
+    pub(crate) fn from_db(value: &str) -> Result<Self> {
+        match value {
+            "sparkasse" => Ok(Self::Sparkasse),
+            "revolut" => Ok(Self::Revolut),
+            "cash" => Ok(Self::Cash),
+            "other" => Ok(Self::Other),
+            _ => Err(rusqlite::Error::InvalidQuery),
+        }
+    }
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Balance { pub principal_cents: i64, pub paid_cents: i64, pub remaining_cents: i64 }
@@ -65,7 +74,35 @@ pub fn record_payment(db: &mut Connection, debt_id: i64, amount_cents: i64, paid
     tx.commit()?;
     Ok(id)
 }
+/// If a correction makes an archived settled debt unpaid, it must become visible.
+fn reopen_if_outstanding(tx: &rusqlite::Transaction<'_>, debt_id: i64) -> Result<()> {
+    let remaining: i64 = tx.query_row(
+        "SELECT remaining_cents FROM debt_balances WHERE id = ?1",
+        [debt_id], |r| r.get(0),
+    )?;
+    if remaining > 0 {
+        tx.execute("UPDATE debts SET archived = 0 WHERE id = ?1 AND archived = 1", [debt_id])?;
+        tx.execute(
+            "UPDATE people SET archived = 0 WHERE id =
+             (SELECT person_id FROM debts WHERE id = ?1) AND archived = 1",
+            [debt_id],
+        )?;
+    }
+    Ok(())
+}
+
+/// Reverses a payment without destroying history. Safe to repeat: second call returns false.
 pub fn reverse_payment(db: &mut Connection, payment_id: i64) -> Result<bool> {
+    reverse_payment_with_reason(db, payment_id, "Reversed manually")
+}
+
+pub fn reverse_payment_with_reason(
+    db: &mut Connection,
+    payment_id: i64,
+    reason: &str,
+) -> Result<bool> {
+    let reason = reason.trim();
+    if reason.is_empty() { return Err(invalid()); }
     let tx = db.transaction()?;
     let debt_id: Option<i64> = tx.query_row(
         "SELECT debt_id FROM payments WHERE id = ?1 AND reversed_at IS NULL",
@@ -73,19 +110,56 @@ pub fn reverse_payment(db: &mut Connection, payment_id: i64) -> Result<bool> {
     ).optional()?;
     let Some(debt_id) = debt_id else { return Ok(false); };
     tx.execute(
-        "UPDATE payments SET reversed_at = CURRENT_TIMESTAMP WHERE id = ?1 AND reversed_at IS NULL",
-        [payment_id],
+        "UPDATE payments SET reversed_at = CURRENT_TIMESTAMP,
+         reversal_reason = ?2 WHERE id = ?1 AND reversed_at IS NULL",
+        params![payment_id, reason],
     )?;
-    // A reversal can turn a settled archived debt into an outstanding one.
-    // Reopen both the debt and its person in the same transaction.
-    tx.execute("UPDATE debts SET archived = 0 WHERE id = ?1 AND archived = 1", [debt_id])?;
-    tx.execute(
-        "UPDATE people SET archived = 0
-         WHERE id = (SELECT person_id FROM debts WHERE id = ?1) AND archived = 1",
-        [debt_id],
-    )?;
+    reopen_if_outstanding(&tx, debt_id)?;
     tx.commit()?;
     Ok(true)
+}
+
+/// Atomic payment correction. Original row remains reversed; a new one
+/// records its replacement ID. If validation or insertion fails, none of
+/// the changes (including the reversal) are committed.
+pub fn replace_payment(
+    db: &mut Connection,
+    payment_id: i64,
+    new_amount_cents: i64,
+    new_paid_on: &str,
+    new_method: Method,
+    new_notes: &str,
+    reason: &str,
+) -> Result<i64> {
+    if new_amount_cents <= 0 || reason.trim().is_empty() { return Err(invalid()); }
+    check_date(new_paid_on)?;
+    let tx = db.transaction()?;
+    let old: Option<(i64, i64)> = tx.query_row(
+        "SELECT debt_id, amount_cents FROM payments
+         WHERE id = ?1 AND reversed_at IS NULL",
+        [payment_id], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()?;
+    let (debt_id, old_amount) = old.ok_or_else(invalid)?;
+    let remaining: i64 = tx.query_row(
+        "SELECT remaining_cents FROM debt_balances WHERE id = ?1",
+        [debt_id], |r| r.get(0),
+    )?;
+    let available = remaining.checked_add(old_amount).ok_or_else(invalid)?;
+    if new_amount_cents > available { return Err(invalid()); }
+    tx.execute(
+        "UPDATE payments SET reversed_at = CURRENT_TIMESTAMP,
+         reversal_reason = ?2 WHERE id = ?1 AND reversed_at IS NULL",
+        params![payment_id, reason.trim()],
+    )?;
+    tx.execute(
+        "INSERT INTO payments(debt_id,amount_cents,paid_on,method,notes,replaces_payment_id)
+         VALUES (?1,?2,?3,?4,?5,?6)",
+        params![debt_id,new_amount_cents,new_paid_on,new_method.as_str(),new_notes,payment_id],
+    )?;
+    let new_id = tx.last_insert_rowid();
+    reopen_if_outstanding(&tx, debt_id)?;
+    tx.commit()?;
+    Ok(new_id)
 }
 
 #[cfg(test)]
@@ -109,6 +183,31 @@ mod tests {
             [debt], |r| Ok((r.get(0)?, r.get(1)?)),
         ).unwrap();
         assert_eq!(archived, (0, 0));
+    }
+
+    #[test]
+    fn correction_is_atomic_and_reopens_a_debt_when_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::storage::open(&dir.path().join("corrections.sqlite3")).unwrap();
+        let person = create_person(&db, "Test-only Person").unwrap();
+        let debt = create_debt(&db, person, Direction::IOwe, 1_000, "2026-01-01", "").unwrap();
+        let payment = record_payment(&mut db, debt, 1_000, "2026-01-02", Method::Cash, "").unwrap();
+        crate::catalog::set_debt_archived(&mut db, debt, true).unwrap();
+        crate::catalog::set_person_archived(&mut db, person, true).unwrap();
+        assert!(replace_payment(&mut db, payment, 1_001, "2026-01-02", Method::Cash, "", "wrong").is_err());
+        assert_eq!(balance(&db, debt).unwrap().unwrap().remaining_cents, 0);
+        let corrected = replace_payment(&mut db, payment, 700, "2026-01-04", Method::Revolut,
+            "Correction", "Wrong amount").unwrap();
+        assert_ne!(payment, corrected);
+        assert_eq!(balance(&db, debt).unwrap().unwrap().remaining_cents, 300);
+        let reopened: (i64, i64) = db.query_row(
+            "SELECT d.archived, p.archived FROM debts d
+             JOIN people p ON p.id = d.person_id WHERE d.id=?1",
+            [debt], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(reopened, (0,0));
+        assert!(replace_payment(&mut db, payment, 600, "2026-01-05", Method::Cash,
+            "", "second correction").is_err());
     }
 
     #[test]
