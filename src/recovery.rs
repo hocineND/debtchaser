@@ -155,7 +155,7 @@ pub fn list_backups(database: &Path) -> Result<Vec<BackupInfo>, String> {
         let name = entry.file_name().to_string_lossy().to_string();
         if !name.ends_with(".sqlite3") || !(
             name.starts_with("auto-") || name.starts_with("pre-restore-")
-            || name.starts_with("rollback-")) { continue; }
+            || name.starts_with("rollback-") || name.starts_with("manual-")) { continue; }
         let meta = entry.metadata().map_err(problem)?;
         if meta.is_file() {
             files.push(BackupInfo {
@@ -196,6 +196,13 @@ pub fn auto_backup(db: &Connection, database: &Path) -> Result<Option<PathBuf>, 
     snapshot(db, &path)?;
     rotate_automatic(database)?;
     Ok(Some(path))
+}
+/// Create an explicit snapshot under the app's private backup directory.
+/// These user-requested snapshots are never removed by automatic rotation.
+pub fn backup_now(db: &Connection, database: &Path) -> Result<PathBuf, String> {
+    let path = backup_folder(database)?.join(format!("manual-{}.sqlite3", stamp()));
+    snapshot(db, &path)?;
+    Ok(path)
 }
 /// Save a *separate* snapshot before any replacement is scheduled. Pre-restore
 /// backups are deliberately not rotated automatically.
@@ -276,6 +283,17 @@ pub fn apply_pending(database: &Path) -> Result<bool, String> {
         if previous.exists() && !database.exists() {
             fs::rename(&previous, database).map_err(problem)?;
             return Err("Recovered previous database after an interrupted restore".into());
+        }
+        if previous.exists() && database.exists() {
+            // Previous launch completed the swap but could have failed before
+            // archiving the rollback copy. Never block future restores forever.
+            if let Err(e) = inspect(database) {
+                let rejected = sibling(database, &format!("restore-invalid-{}.sqlite3", stamp()))?;
+                fs::rename(database, rejected).map_err(problem)?;
+                fs::rename(&previous, database).map_err(problem)?;
+                return Err(format!("Current database failed validation; recovered prior data: {e}"));
+            }
+            preserve_previous(database, &previous)?;
         }
         return Ok(false);
     }
@@ -373,7 +391,7 @@ mod tests {
         let dir=tempfile::tempdir().unwrap();
         let path=dir.path().join("debtchaser.sqlite3");
         let db=crate::storage::open(&path).unwrap();
-        let person=create_person(&db,"Example".into()).unwrap();
+        let person=create_person(&db,"Example").unwrap();
         let bad=dir.path().join("bad.sqlite3");
         fs::write(&bad,b"not a database").unwrap();
         assert!(stage_restore(&db,&path,&bad).is_err());
