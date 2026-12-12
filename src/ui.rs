@@ -32,6 +32,8 @@ struct BankSelection {
     debt_id: i64,
     possible_manual_duplicate: bool,
     allow_manual_duplicate: bool,
+    has_legacy_opening_paid: bool,
+    allow_legacy_overlap: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +129,7 @@ enum Message {
     ChooseBankDebt(usize, BankDebtChoice),
     ClearBankDebt(usize),
     ToggleBankManualOverride(usize),
+    ToggleBankLegacyOverride(usize),
     ReviewBankApprovals,
     CancelBankApprovals,
     ConfirmBankApprovals,
@@ -600,6 +603,8 @@ impl App {
                                     debt_id: debt.id,
                                     possible_manual_duplicate,
                                     allow_manual_duplicate: false,
+                                    has_legacy_opening_paid: debt.legacy_paid_cents > 0,
+                                    allow_legacy_overlap: false,
                                 });
                                 self.bank_confirming = false;
                             }
@@ -621,6 +626,14 @@ impl App {
                     }
                 }
             }
+            Message::ToggleBankLegacyOverride(index) => {
+                if let Some(selection) = self.bank_selected.get_mut(&index) {
+                    if selection.has_legacy_opening_paid {
+                        selection.allow_legacy_overlap = !selection.allow_legacy_overlap;
+                        self.bank_confirming = false;
+                    }
+                }
+            }
             Message::ReviewBankApprovals => {
                 if self.bank_selected.is_empty() {
                     self.notice = Some("Select a debt for at least one bank transaction first.".into());
@@ -628,6 +641,11 @@ impl App {
                     entry.possible_manual_duplicate && !entry.allow_manual_duplicate) {
                     self.notice = Some(
                         "Review possible manually recorded duplicates before confirming.".into()
+                    );
+                } else if self.bank_selected.values().any(|entry|
+                    entry.has_legacy_opening_paid && !entry.allow_legacy_overlap) {
+                    self.notice = Some(
+                        "Check whether these transfers are already part of undated opening repayments.".into()
                     );
                 } else {
                     self.bank_confirming = true;
@@ -650,6 +668,8 @@ impl App {
                             debt_id: selection.debt_id,
                             allow_manual_match: selection.allow_manual_duplicate
                                 && selection.possible_manual_duplicate,
+                            allow_legacy_overlap: selection.allow_legacy_overlap
+                                && selection.has_legacy_opening_paid,
                         }).collect();
                     let result = (|| {
                         let preview = self.bank_preview.as_ref()
@@ -1387,6 +1407,19 @@ impl App {
                             .style(button::secondary));
                     } else {
                         card = card.push(text("Selected for final review — not yet imported.").size(12));
+                    }
+                    if selected.has_legacy_opening_paid {
+                        card = card.push(text(
+                            "Important: this debt has older repayments without recorded dates. This bank transfer might already be included in that opening total."
+                        ).size(12));
+                        card = card.push(button(
+                            if selected.allow_legacy_overlap {
+                                "Acknowledged: not included in the opening total"
+                            } else {
+                                "I checked: this payment is NOT in the opening total"
+                            }
+                        ).on_press(Message::ToggleBankLegacyOverride(index))
+                            .style(button::secondary));
                     }
                 }
             }
