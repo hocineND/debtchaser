@@ -491,6 +491,7 @@ impl App {
             self.nav_button("Overview", Page::Overview),
             self.nav_button("People", Page::People),
             self.nav_button("Debts & installments", Page::Debts),
+            self.nav_button("Transactions", Page::Transactions),
             text(""),
             button(if self.dark { "Light appearance" } else { "Dark appearance" })
                 .on_press(Message::ToggleTheme)
@@ -507,6 +508,7 @@ impl App {
             Page::Overview => ("Overview", "Your debts and repayments, at a glance."),
             Page::People => ("People", "Manage everyone you lend to or borrow from."),
             Page::Debts => ("Debts", "Every obligation, installment, and outstanding amount."),
+            Page::Transactions => ("Transactions", "Every payment, correction and reversal."),
         };
         let top = row![
             column![text(heading).size(28), text(subtitle).size(14)].spacing(4)
@@ -517,6 +519,7 @@ impl App {
             Page::Overview => self.overview(),
             Page::People => self.people_screen(),
             Page::Debts => self.debts_screen(),
+            Page::Transactions => self.transactions_screen(),
         };
         let mut main = column![top].spacing(16).width(Length::Fill).height(Length::Fill);
         if let Some(notice) = &self.notice {
@@ -608,6 +611,8 @@ impl App {
                     text(person.name.as_str()).size(16),
                     text(if person.archived { "Archived" } else { "Active" }).size(12),
                 ].spacing(2).width(Length::Fill),
+                button("Edit").on_press(Message::StartPersonEdit(person.id))
+                    .style(button::secondary),
                 button(action)
                     .on_press(Message::SetPersonArchived(person.id, !person.archived))
                     .style(button::secondary),
@@ -616,7 +621,11 @@ impl App {
         if count == 0 {
             list = list.push(text("No matching people. Add one using the form above."));
         }
-        column![editor, list].spacing(20).width(Length::Fill).into()
+        let mut content = column![editor].spacing(16).width(Length::Fill);
+        if self.editing_person.is_some() {
+            content = content.push(self.person_edit_form());
+        }
+        content.push(list).into()
     }
 
     fn debts_screen(&self) -> Element<'_, Message> {
@@ -650,7 +659,9 @@ impl App {
             let state = if debt.archived { "Archived" }
                 else if debt.remaining_cents == 0 { "Paid in full" }
                 else { "Outstanding" };
-            let mut actions = row![].spacing(7);
+            let mut actions = row![
+                button("Edit").on_press(Message::StartDebtEdit(debt.id)).style(button::secondary)
+            ].spacing(7);
             if debt.archived {
                 actions = actions.push(button("Restore")
                     .on_press(Message::SetDebtArchived(debt.id, false))
@@ -685,10 +696,13 @@ impl App {
             ].spacing(8)).padding(16).style(container::rounded_box).width(Length::Fill));
         }
 
-        let editor = column![
+        let mut editor = column![
             self.debt_form(),
             self.payment_form(),
         ].spacing(16).width(Length::FillPortion(2));
+        if self.editing_debt.is_some() {
+            editor = editor.push(self.debt_edit_form());
+        }
         row![
             list.width(Length::FillPortion(3)),
             editor,
@@ -765,6 +779,9 @@ impl App {
             text("Payment method").size(13),
             pick_list(choices, Some(self.payment_method), Message::ChoosePaymentMethod)
                 .width(Length::Fill),
+            text("Notes (optional)").size(13),
+            text_input("Reference or comment", &self.payment_notes)
+                .on_input(Message::PaymentNotes).padding(10),
             button("Save installment").on_press(Message::SavePayment)
                 .style(button::primary).width(Length::Fill).padding(11),
         ].spacing(9)).padding(18).style(container::rounded_box)
