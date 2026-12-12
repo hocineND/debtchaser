@@ -95,7 +95,7 @@ fn method(cell: &Data, notes: String) -> (Method, String) {
 fn headers(range: &Range<Data>, required: &[&str]) -> Result<(usize,HashMap<String,usize>),String> {
     for (i,row) in range.rows().enumerate() {
         let named: Vec<_> = row.iter().map(|c| heading(&value(c))).collect();
-        if required.iter().all(|n| named.iter().any(|c| c == n)) {
+        if required.iter().all(|n| named.iter().any(|c| c.as_str() == *n)) {
             return Ok((i,named.into_iter().enumerate().map(|(index,name)| (name,index)).collect()));
         }
     }
@@ -236,6 +236,19 @@ pub fn commit(db:&mut Connection,source:&Preview)->Result<(usize,usize),String> 
     if tx.query_row("SELECT id FROM legacy_workbook_import WHERE id=1",[],|r|r.get::<_,i64>(0))
         .optional().map_err(|e|e.to_string())?.is_some(){
         return Err("A legacy workbook was already imported. Reimport would duplicate debts".into());
+    }
+    // Defensive check even for previews constructed outside the normal UI flow.
+    // The historical workbook identifies repayments by person, not debt ID.
+    // Never guess which of several same-person debts a payment belongs to.
+    for payment in &source.payments {
+        let matches=source.debts.iter().filter(|debt|
+            key(&debt.person)==key(&payment.person) &&
+            debt.direction==payment.direction
+        ).count();
+        if matches!=1 {
+            return Err(format!("Payment for {} has {} matching debts; import is ambiguous",
+                payment.person,matches));
+        }
     }
     let mut people:HashMap<String,i64>=HashMap::new();
     let mut debts:HashMap<(String,&'static str),i64>=HashMap::new();
