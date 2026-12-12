@@ -477,6 +477,66 @@ impl App {
                     self.reversal_reason.clear();
                 }
             }
+            Message::LoadLegacy => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("OnlyOffice / Excel", &["xlsx", "ods"])
+                    .pick_file() {
+                    match legacy::preview(&path) {
+                        Ok(preview) => {
+                            let count = preview.warnings.len();
+                            self.import_preview = Some(preview);
+                            self.notice = Some(format!(
+                                "Local review ready. {count} reconciliation warnings. Nothing has been imported."
+                            ));
+                        }
+                        Err(error) => {
+                            self.import_preview = None;
+                            self.notice = Some(format!("Workbook not loaded: {error}"));
+                        }
+                    }
+                }
+            }
+            Message::DiscardLegacy => {
+                self.import_preview = None;
+                self.notice = Some("Import preview discarded. Your database was not changed.".into());
+            }
+            Message::ConfirmLegacy => {
+                let result = (|| {
+                    let preview = self.import_preview.as_ref()
+                        .ok_or_else(|| "Choose a workbook to preview first.".to_owned())?;
+                    let db = self.db.as_mut()
+                        .ok_or_else(|| "Local database is unavailable.".to_owned())?;
+                    legacy::commit(db, preview)
+                })();
+                match result {
+                    Ok((debts, payments)) => {
+                        self.import_preview = None;
+                        self.reload();
+                        self.notice = Some(format!(
+                            "Imported {debts} debts and {payments} dated payments.                              Older undated payments were preserved as opening balances."
+                        ));
+                    }
+                    Err(error) => self.notice = Some(format!("Nothing imported: {error}")),
+                }
+            }
+            Message::ExportDebts | Message::ExportPayments => {
+                let is_debt = matches!(message, Message::ExportDebts);
+                let name = if is_debt { "debtchaser-debts.csv" } else { "debtchaser-payments.csv" };
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name(name)
+                    .add_filter("CSV file", &["csv"])
+                    .save_file() {
+                    let result: Result<(), String> = (|| {
+                        let db = self.db.as_ref().ok_or("Database is unavailable".to_owned())?;
+                        let bytes = if is_debt { export::debts_csv(db)? } else { export::payments_csv(db)? };
+                        export::save(&path, &bytes)
+                    })();
+                    self.notice = Some(match result {
+                        Ok(()) => "CSV export saved locally.".into(),
+                        Err(error) => format!("CSV export failed: {error}"),
+                    });
+                }
+            }
         }
     }
 
