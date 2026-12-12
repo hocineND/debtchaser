@@ -1,6 +1,8 @@
 use rusqlite::{Connection, OptionalExtension, Result as SqlResult};
 use std::{env, fs, io, path::{Path, PathBuf}};
 
+pub const SCHEMA_VERSION: i64 = 5;
+
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/001_initial.sql")),
     (2, include_str!("../migrations/002_history.sql")),
@@ -59,10 +61,10 @@ mod tests {
         ).unwrap();
         assert_eq!(count, 1);
         let versions: i64 = db.query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0)).unwrap();
-        assert_eq!(versions, 5);
+        assert_eq!(versions, SCHEMA_VERSION);
         drop(db);
         let db = open(&path).unwrap();
         let versions_again: i64 = db.query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0)).unwrap();
-        assert_eq!(versions_again, 5);
+        assert_eq!(versions_again, SCHEMA_VERSION);
     }
 }
