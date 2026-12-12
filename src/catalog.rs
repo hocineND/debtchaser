@@ -117,9 +117,19 @@ pub fn edit_debt(
     ).optional()?;
     let Some(paid) = paid else { return Ok(false); };
     if principal_cents < paid { return Err(invalid()); }
+    // Increasing the principal of a settled archived debt can make it unpaid.
+    // Automatically reactivate the debt and its person in the same transaction.
+    if principal_cents > paid {
+        tx.execute(
+            "UPDATE people SET archived = 0
+             WHERE id = (SELECT person_id FROM debts WHERE id = ?1) AND archived = 1",
+            [debt_id],
+        )?;
+    }
     let affected = tx.execute(
-        "UPDATE debts SET principal_cents = ?1, opened_on = ?2, description = ?3 WHERE id = ?4",
-        params![principal_cents, opened_on, description, debt_id],
+        "UPDATE debts SET principal_cents = ?1, opened_on = ?2, description = ?3,
+         archived = CASE WHEN ?1 > ?5 THEN 0 ELSE archived END WHERE id = ?4",
+        params![principal_cents, opened_on, description, debt_id, paid],
     )?;
     tx.commit()?;
     Ok(affected == 1)
@@ -195,6 +205,22 @@ pub fn get_balance(db: &Connection, debt_id: i64) -> Result<Option<Balance>> {
 mod tests {
     use super::*;
     use crate::ledger::{create_debt, create_person, record_payment, Method};
+
+    #[test]
+    fn editing_a_settled_archived_principal_reopens_the_obligation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::storage::open(&dir.path().join("reactivate.sqlite3")).unwrap();
+        let person = create_person(&db, "Fictional Example").unwrap();
+        let debt = create_debt(&db, person, Direction::OwedToMe, 1_000, "2026-01-01", "").unwrap();
+        record_payment(&mut db, debt, 1_000, "2026-01-02", Method::Cash, "").unwrap();
+        set_debt_archived(&mut db, debt, true).unwrap();
+        set_person_archived(&mut db, person, true).unwrap();
+        assert!(edit_debt(&mut db, debt, 2_000, "2026-01-01", "corrected principal").unwrap());
+        assert_eq!(get_balance(&db, debt).unwrap().unwrap().remaining_cents, 1_000);
+        let visible = list_debts(&db, &DebtFilter::default()).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, debt);
+    }
 
     #[test]
     fn editing_sorting_and_archiving_preserve_balances() {
