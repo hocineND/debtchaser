@@ -55,6 +55,17 @@ DebtChaser does not need an account or internet access. Database files are store
 3. **Financial operations:** payment history, corrections and improved editing (initial code written, testing pending).
 4. **Migration:** OnlyOffice/Excel preview + one-time import + CSV export + Sparkasse CSV-CAMT preview/deduplication and approval (source written, testing pending).
 5. **Recovery:** automatic/manual backups, guarded restoration and rollback (source written, testing pending).
-6. **v1:** compile, test, fix, package and release a Windows executable.
+6. **Pre-v1 audit:** financial guards, date sorting, recovery verification, manual-only release scripts (source written, not tested).
+7. **v1:** compile locally, test, fix, review Cargo.lock, merge to main, optionally package a draft GitHub Release.
 
 Development happens on `feature/foundation`. Changes are not merged or released until tested. No GitHub Actions workflow is configured at this stage.
+
+## Preparing the Windows v1 build
+
+**No builds have run.** The current package version is `0.1.0`, and the repository has no verified Windows executable yet.
+
+When v1 is ready, explicitly update the package version to `1.0.0` and run [`scripts/build-v1.cmd`](scripts/build-v1.cmd) on Windows. The script does not require Git and does not upload data. It runs release-mode tests, creates a portable EXE/ZIP and SHA-256 checksum. After the first successful local build, review and commit the generated `Cargo.lock`.
+
+[`windows-v1.yml`](.github/workflows/windows-v1.yml) is **manual-only**, refuses to run unless version 1.0.0 and Cargo.lock are ready, and is restricted to `main`. Its GitHub Actions button will only appear after the workflow is merged into the default branch. Draft release creation is opt-in and never publishes a public release automatically.
+
+See the [source-only pre-v1 audit](docs/PRE_V1_AUDIT.md) and [Windows v1 checklist](docs/V1_RELEASE.md). There are no scheduled, push or pull-request builds.
