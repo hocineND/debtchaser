@@ -1,5 +1,5 @@
 //! Native Windows interface. All screens load real SQLite records; no sample financial data.
-use std::fmt;
+use std::{fmt, collections::BTreeMap};
 use iced::{Element, Length, Theme};
 use iced::widget::{
     button, column, container, pick_list, row, scrollable, text, text_input, Column,
@@ -11,7 +11,7 @@ use crate::{
     dashboard::{self, Dashboard},
     history::{self, PaymentRow},
     ledger::{self, Direction, Method},
-    legacy, export, locale, storage,
+    bank, legacy, export, locale, storage,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +21,17 @@ enum Page { Overview, People, Debts, Transactions, ImportExport }
 struct PersonChoice { id: i64, name: String }
 impl fmt::Display for PersonChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.name) }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BankDebtChoice { id: i64, label: String }
+impl fmt::Display for BankDebtChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.label) }
+}
+#[derive(Debug, Clone, Copy)]
+struct BankSelection {
+    debt_id: i64,
+    possible_manual_duplicate: bool,
+    allow_manual_duplicate: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +122,14 @@ enum Message {
     DiscardLegacy,
     ExportDebts,
     ExportPayments,
+    LoadBank,
+    DiscardBank,
+    ChooseBankDebt(usize, BankDebtChoice),
+    ClearBankDebt(usize),
+    ToggleBankManualOverride(usize),
+    ReviewBankApprovals,
+    CancelBankApprovals,
+    ConfirmBankApprovals,
 }
 
 pub fn run() -> iced::Result {
@@ -163,6 +182,10 @@ struct App {
     pending_reversal: Option<i64>,
     reversal_reason: String,
     import_preview: Option<legacy::Preview>,
+    bank_preview: Option<bank::Preview>,
+    bank_debts: Vec<DebtRow>,
+    bank_selected: BTreeMap<usize, BankSelection>,
+    bank_confirming: bool,
 }
 
 impl App {
@@ -217,6 +240,10 @@ impl App {
             pending_reversal: None,
             reversal_reason: String::new(),
             import_preview: None,
+            bank_preview: None,
+            bank_debts: Vec::new(),
+            bank_selected: BTreeMap::new(),
+            bank_confirming: false,
         };
         app.reload();
         app
@@ -235,21 +262,23 @@ impl App {
             sort: self.sort,
             order: self.sort_order,
         };
-        let result: rusqlite::Result<(Vec<Person>, Vec<DebtRow>, Dashboard, Vec<PaymentRow>)> = (|| {
+        let result: rusqlite::Result<(Vec<Person>, Vec<DebtRow>, Dashboard, Vec<PaymentRow>, Vec<DebtRow>)> = (|| {
             Ok((
                 catalog::list_people(db, None, true)?,
                 catalog::list_debts(db, &filter)?,
                 dashboard::totals(db)?,
                 history::list_payments(db, None, true)?,
+                catalog::list_debts(db, &DebtFilter::default())?,
             ))
         })();
         match result {
-            Ok((people, debts, summary, payments)) => {
+            Ok((people, debts, summary, payments, bank_debts)) => {
                 let chosen_id = self.selected_person.as_ref().map(|p| p.id);
                 self.people = people;
                 self.debts = debts;
                 self.payments = payments;
                 self.summary = summary;
+                self.bank_debts = bank_debts;
                 self.selected_person = chosen_id.and_then(|id|
                     self.people.iter().find(|person| person.id == id && !person.archived)
                         .map(|person| PersonChoice {
