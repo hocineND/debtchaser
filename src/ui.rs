@@ -19,7 +19,7 @@ enum Page { Overview, People, Debts }
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PersonChoice { id: i64, name: String }
 impl fmt::Display for PersonChoice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.name.fmt(f) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.name) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,7 +153,7 @@ impl App {
             sort: self.sort,
             order: self.sort_order,
         };
-        let result = (|| {
+        let result: rusqlite::Result<(Vec<Person>, Vec<DebtRow>, Dashboard)> = (|| {
             Ok((
                 catalog::list_people(db, None, true)?,
                 catalog::list_debts(db, &filter)?,
@@ -278,7 +278,10 @@ impl App {
     fn nav_button(&self, label: &'static str, page: Page) -> Element<'_, Message> {
         button(label)
             .on_press(Message::Navigate(page))
-            .style(if self.page == page { button::primary } else { button::subtle })
+            .style(move |theme, status| {
+                if self.page == page { button::primary(theme, status) }
+                else { button::subtle(theme, status) }
+            })
             .width(Length::Fill)
             .padding(12)
             .into()
@@ -400,7 +403,7 @@ impl App {
         let mut count = 0;
         for person in self.people.iter().filter(|p| {
             (self.show_archived || !p.archived)
-                && p.name.to_lowercase().contains(&query)
+                && p.name.to_lowercase().contains(query.as_str())
         }) {
             count += 1;
             let action = if person.archived { "Restore" } else { "Archive" };
@@ -511,10 +514,16 @@ impl App {
             person_select,
             row![
                 button("I owe")
-                    .style(if self.direction == Direction::IOwe { button::primary } else { button::secondary })
+                     .style(|theme, status| {
+                        if self.direction == Direction::IOwe { button::primary(theme, status) }
+                        else { button::secondary(theme, status) }
+                    })
                     .on_press(Message::ChooseDirection(Direction::IOwe)),
                 button("Owed to me")
-                    .style(if self.direction == Direction::OwedToMe { button::primary } else { button::secondary })
+                     .style(|theme, status| {
+                        if self.direction == Direction::OwedToMe { button::primary(theme, status) }
+                        else { button::secondary(theme, status) }
+                    })
                     .on_press(Message::ChooseDirection(Direction::OwedToMe)),
             ].spacing(8),
             text("Original amount (EUR)").size(13),
@@ -541,7 +550,7 @@ impl App {
                 text("Choose 'Add installment' on an outstanding debt to record a payment."),
             ].spacing(10)).padding(18).style(container::rounded_box).width(Length::Fill).into();
         };
-        let choices = [
+        let choices = vec![
             PaymentMethod::Sparkasse,
             PaymentMethod::Revolut,
             PaymentMethod::Cash,
