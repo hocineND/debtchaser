@@ -22,3 +22,10 @@
 *.tsv
 *.ofx
 *.qif
+
+# Transient local SQLite restore and snapshot files
+*.partial
+restore-pending.flag
+restore-staged.sqlite3
+restore-previous.sqlite3
+restore-invalid-*.sqlite3
