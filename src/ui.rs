@@ -1683,4 +1683,94 @@ impl App {
         content.into()
     }
 
+    fn backup_screen(&self) -> Element<'_, Message> {
+        let location = self.database_path.as_ref()
+            .and_then(|path| path.parent())
+            .map(|dir| dir.join("backups").display().to_string())
+            .unwrap_or_else(|| "Windows AppData directory unavailable".into());
+        let mut content = column![
+            container(column![
+                text("Keep your records recoverable").size(21),
+                text("DebtChaser creates a consistent SQLite snapshot on startup or after saved changes, at most once every 24 hours.").size(13),
+                text("Up to 10 automatic snapshots are retained. User-made and pre-restore safety copies are not rotated.").size(12),
+                text("Backups are local SQLite files, not encrypted archives. Keep this folder private.").size(12),
+                text(format!("Private backup folder: {location}")).size(12),
+                row![
+                    button("Back up now")
+                        .on_press(Message::BackupNow).style(button::primary).padding(11),
+                    button("Save a backup as...")
+                        .on_press(Message::SaveBackupAs).style(button::secondary).padding(11),
+                ].spacing(10),
+            ].spacing(10)).padding(18).style(container::rounded_box)
+                .width(Length::Fill),
+        ].spacing(16).width(Length::Fill);
+
+        let mut records = column![
+            text(format!("Available private snapshots ({})", self.backups.len())).size(19),
+        ].spacing(10);
+        if self.backups.is_empty() {
+            records = records.push(
+                text("No local snapshots yet. Save your first manual backup above.").size(13)
+            );
+        }
+        for item in self.backups.iter().take(30) {
+            records = records.push(container(row![
+                text(item.name.as_str()).width(Length::Fill),
+                text(format!("{} KB", (item.size_bytes + 1023) / 1024)).size(12),
+            ].spacing(12)).padding(10).style(container::rounded_box).width(Length::Fill));
+        }
+        if self.backups.len() > 30 {
+            records = records.push(text("Showing 30 most recent files. Older backups remain in the private folder.").size(12));
+        }
+        content = content.push(
+            container(records).padding(18).style(container::rounded_box).width(Length::Fill)
+        );
+
+        let mut restore = column![
+            text("Restore a previous database").size(21),
+            text("Restoring replaces all current debt records, people and transactions with those in the selected backup.").size(13),
+            text("For safety, DebtChaser validates the selected file and saves your current database before scheduling the replacement.").size(12),
+            text("The replacement is applied only the next time DebtChaser starts, after closing the active database.").size(12),
+        ].spacing(10);
+
+        if self.restore_pending {
+            restore = restore.push(text(
+                "RESTORE QUEUED: financial editing is locked. Close and reopen DebtChaser to apply the selected backup."
+            ).size(13));
+            restore = restore.push(
+                button("Cancel queued restore and continue editing")
+                    .on_press(Message::CancelPendingRestore)
+                    .style(button::secondary).padding(11)
+            );
+        } else {
+            restore = restore.push(
+                button("Choose a database backup...")
+                    .on_press(Message::ChooseRestore)
+                    .style(button::secondary).padding(11)
+            );
+            if let Some((path, summary)) = &self.restore_candidate {
+                restore = restore.push(
+                    container(column![
+                        text("Backup verified — final review").size(18),
+                        text(format!("File: {}", path.display())).size(12),
+                        text(format!("{} people · {} debts · {} payment entries",
+                            summary.people, summary.debts, summary.payments)).size(14),
+                        text(format!("Database schema version: {}", summary.schema_version)).size(12),
+                        text("Any changes made after this backup will be absent from the restored database. Your current state is saved separately before the swap.").size(12),
+                        row![
+                            button("Cancel").on_press(Message::CancelRestorePreview)
+                                .style(button::secondary),
+                            button("Schedule restore and lock editing")
+                                .on_press(Message::StageRestore)
+                                .style(button::primary),
+                        ].spacing(8),
+                    ].spacing(9)).padding(14).style(container::rounded_box)
+                        .width(Length::Fill)
+                );
+            }
+        }
+        content.push(container(restore).padding(18)
+            .style(container::rounded_box).width(Length::Fill)).into()
+    }
+
 }
