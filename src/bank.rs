@@ -57,6 +57,9 @@ pub struct Approval {
     /// Only true after a *separate* explicit override of a matching manual
     /// payment (same debt, amount and booking date). The default is false.
     pub allow_manual_match: bool,
+    /// Reconfirm when the selected debt has undated legacy opening payments.
+    /// The bank transfer may already be included in those opening totals.
+    pub allow_legacy_overlap: bool,
 }
 
 fn simple(s: &str) -> String {
@@ -190,6 +193,13 @@ fn preview_bytes(db: &Connection, bytes: &[u8], filename: &str) -> Result<Previe
     let info_idx=find(&headers,&["info","status"]);
     let ref_idx=find(&headers,&["kundenreferenz","referenznummer","endtoendidentifikation","endtoendid","ereference"]);
     let currency_idx=find(&headers,&["waehrung","currency","waehrungscode"]);
+    let amount_marks_eur=amount_idx.and_then(|i|headers.get(i))
+        .is_some_and(|h|h.contains("eur")) ||
+        debit_idx.and_then(|i|headers.get(i)).is_some_and(|h|h.contains("eur")) &&
+        credit_idx.and_then(|i|headers.get(i)).is_some_and(|h|h.contains("eur"));
+    if currency_idx.is_none() && !amount_marks_eur {
+        return Err("Sparkasse CSV does not explicitly identify EUR amounts or a currency column".into());
+    }
     let debts=catalog::list_debts(db,&DebtFilter::default()).map_err(|e|e.to_string())?;
     let mut result=Preview{
         filename:filename.to_owned(),rows:Vec::new(),skipped_blank:0,warnings:Vec::new(),
@@ -319,13 +329,16 @@ pub fn commit(db: &mut Connection, preview: &Preview, approvals: &[Approval])
             [&row.fingerprint],|r|r.get(0),
         ).map_err(|e|e.to_string())?;
         if already {return Err(format!("Bank row {} was already imported",row.index+1));}
-        let state:Option<(String,i64,i64)>=tx.query_row(
-            "SELECT d.direction,b.remaining_cents,d.archived+p.archived
+        let state:Option<(String,i64,i64,i64)>=tx.query_row(
+            "SELECT d.direction,b.remaining_cents,d.archived+p.archived,d.legacy_paid_cents
              FROM debts d JOIN debt_balances b ON d.id=b.id
              JOIN people p ON p.id=d.person_id WHERE d.id=?1",
-            [approval.debt_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+            [approval.debt_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
         ).optional().map_err(|e|e.to_string())?;
-        let (direction,remaining,archived)=state.ok_or("Selected debt no longer exists")?;
+        let (direction,remaining,archived,legacy_paid)=state.ok_or("Selected debt no longer exists")?;
+        if legacy_paid>0 && !approval.allow_legacy_overlap {
+            return Err(format!("Bank row {} may overlap an undated opening balance; separate acknowledgement required",row.index+1));
+        }
         if direction!=row.direction().as_str() || archived>0 || remaining<row.amount_cents(){
             return Err(format!("Bank row {} doesn't match an active debt with sufficient balance",row.index+1));
         }
@@ -389,10 +402,10 @@ mod tests {
         assert_eq!(before,0);
         assert!(commit(&mut db,&p,&[]).is_err());
         assert_eq!(commit(&mut db,&p,&[Approval{
-            index:0,debt_id:owe,allow_manual_match:false
+            index:0,debt_id:owe,allow_manual_match:false,allow_legacy_overlap:false
         }]).unwrap(),1);
         assert!(commit(&mut db,&p,&[Approval{
-            index:0,debt_id:owe,allow_manual_match:false
+            index:0,debt_id:owe,allow_manual_match:false,allow_legacy_overlap:false
         }]).is_err());
         let again=preview_bytes(&db,FIXTURE.as_bytes(),"fake.csv").unwrap();
         assert_eq!(again.rows[0].duplicate,Duplicate::AlreadyImported);
@@ -408,10 +421,10 @@ mod tests {
         let p=preview_bytes(&db,FIXTURE.as_bytes(),"fake.csv").unwrap();
         assert!(possible_manual_match(&db,&p.rows[0],debt).unwrap());
         assert!(commit(&mut db,&p,&[Approval{
-            index:0,debt_id:debt,allow_manual_match:false
+            index:0,debt_id:debt,allow_manual_match:false,allow_legacy_overlap:false
         }]).is_err());
         assert_eq!(commit(&mut db,&p,&[Approval{
-            index:0,debt_id:debt,allow_manual_match:true
+            index:0,debt_id:debt,allow_manual_match:true,allow_legacy_overlap:false
         }]).unwrap(),1);
         assert_eq!(crate::ledger::balance(&db,debt).unwrap().unwrap().remaining_cents,4_900);
     }
@@ -423,8 +436,8 @@ mod tests {
         let owe=create_debt(&db,a,Direction::IOwe,10_000,"2026-12-01","").unwrap();
         let p=preview_bytes(&db,FIXTURE.as_bytes(),"fake.csv").unwrap();
         assert!(commit(&mut db,&p,&[
-            Approval{index:0,debt_id:owe,allow_manual_match:false},
-            Approval{index:1,debt_id:owe,allow_manual_match:false},
+            Approval{index:0,debt_id:owe,allow_manual_match:false,allow_legacy_overlap:false},
+            Approval{index:1,debt_id:owe,allow_manual_match:false,allow_legacy_overlap:false},
         ]).is_err());
         let n:i64=db.query_row("SELECT count(*) FROM payments",[],|r|r.get(0)).unwrap();
         assert_eq!(n,0);
