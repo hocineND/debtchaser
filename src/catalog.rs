@@ -24,6 +24,8 @@ pub struct DebtRow {
     pub paid_cents: i64,
     pub remaining_cents: i64,
     pub opened_on: String,
+    pub opened_on_known: bool,
+    pub legacy_paid_cents: i64,
     pub description: String,
     pub archived: bool,
 }
@@ -109,13 +111,19 @@ pub fn edit_debt(
     description: &str,
 ) -> Result<bool> {
     if principal_cents <= 0 { return Err(invalid()); }
-    ledger::check_date(opened_on)?;
     let tx = db.transaction()?;
-    let paid: Option<i64> = tx.query_row(
-        "SELECT paid_cents FROM debt_balances WHERE id = ?1",
-        [debt_id], |r| r.get(0),
+    let state: Option<(i64, String, i64)> = tx.query_row(
+        "SELECT b.paid_cents, d.opened_on, d.opened_on_known
+         FROM debt_balances b JOIN debts d ON d.id=b.id WHERE d.id=?1",
+        [debt_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
     ).optional()?;
-    let Some(paid) = paid else { return Ok(false); };
+    let Some((paid, old_date, was_known)) = state else { return Ok(false); };
+    let (effective_date, date_known) = if opened_on.trim().is_empty() && was_known == 0 {
+        (old_date, 0)
+    } else {
+        ledger::check_date(opened_on)?;
+        (opened_on.to_owned(), 1)
+    };
     if principal_cents < paid { return Err(invalid()); }
     // Increasing the principal of a settled archived debt can make it unpaid.
     // Automatically reactivate the debt and its person in the same transaction.
@@ -128,8 +136,9 @@ pub fn edit_debt(
     }
     let affected = tx.execute(
         "UPDATE debts SET principal_cents = ?1, opened_on = ?2, description = ?3,
-         archived = CASE WHEN ?1 > ?5 THEN 0 ELSE archived END WHERE id = ?4",
-        params![principal_cents, opened_on, description, debt_id, paid],
+         archived = CASE WHEN ?1 > ?5 THEN 0 ELSE archived END,
+         opened_on_known = ?6 WHERE id = ?4",
+        params![principal_cents, effective_date, description, debt_id, paid, date_known],
     )?;
     tx.commit()?;
     Ok(affected == 1)
@@ -167,7 +176,8 @@ pub fn list_debts(db: &Connection, filter: &DebtFilter<'_>) -> Result<Vec<DebtRo
     let order = match filter.order { SortOrder::Asc => "ASC", SortOrder::Desc => "DESC" };
     let sql = format!(
         "SELECT d.id,d.person_id,p.name,d.direction,b.principal_cents,b.paid_cents,
-                b.remaining_cents,d.opened_on,d.description,d.archived
+                b.remaining_cents,d.opened_on,d.description,d.archived,
+                d.legacy_paid_cents,d.opened_on_known
          FROM debts d
          JOIN people p ON p.id = d.person_id
          JOIN debt_balances b ON b.id = d.id
@@ -192,6 +202,8 @@ pub fn list_debts(db: &Connection, filter: &DebtFilter<'_>) -> Result<Vec<DebtRo
             opened_on: r.get(7)?,
             description: r.get(8)?,
             archived: r.get::<_, i64>(9)? != 0,
+            legacy_paid_cents: r.get(10)?,
+            opened_on_known: r.get::<_, i64>(11)? != 0,
         })
     })?;
     rows.collect()
