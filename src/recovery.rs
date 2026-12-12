@@ -273,6 +273,22 @@ pub fn stage_restore(
         }
     }
 }
+/// A staged restore is a pending destructive change. UI must block edits
+/// until the app restarts or the staging is cancelled explicitly.
+pub fn is_restore_pending(database: &Path) -> bool {
+    sibling(database, PENDING).is_ok_and(|path| path.exists())
+}
+pub fn cancel_pending(database: &Path) -> Result<(), String> {
+    let marker = sibling(database, PENDING)?;
+    let staged = sibling(database, STAGED)?;
+    let previous = sibling(database, ORIGINAL)?;
+    if previous.exists() {
+        return Err("A restore was interrupted during file replacement; restart to recover first".into());
+    }
+    if staged.exists() { fs::remove_file(staged).map_err(problem)?; }
+    if marker.exists() { fs::remove_file(marker).map_err(problem)?; }
+    Ok(())
+}
 /// Safe restart-time swap. Never open the target database in the application
 /// until any pending restore has finished or the previous file is recovered.
 pub fn apply_pending(database: &Path) -> Result<bool, String> {
