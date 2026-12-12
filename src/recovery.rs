@@ -415,6 +415,69 @@ mod tests {
         assert_eq!(person,1);
     }
     #[test]
+    fn cancelling_a_queued_restore_keeps_the_active_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("debtchaser.sqlite3");
+        let db = crate::storage::open(&db_path).unwrap();
+        let person = create_person(&db,"Fictional Person").unwrap();
+        let save = dir.path().join("snapshot.sqlite3");
+        manual_backup(&db,&save).unwrap();
+        let original = create_debt(&db,person,Direction::IOwe,10_000,"2026-01-03","").unwrap();
+        assert_eq!(original,1);
+        stage_restore(&db,&db_path,&save).unwrap();
+        assert!(is_restore_pending(&db_path));
+        cancel_pending(&db_path).unwrap();
+        assert!(!is_restore_pending(&db_path));
+        drop(db);
+        assert!(!apply_pending(&db_path).unwrap());
+        let reopened = crate::storage::open(&db_path).unwrap();
+        let count: i64 = reopened.query_row(
+            "SELECT count(*) FROM debts",[],|r|r.get(0)
+        ).unwrap();
+        assert_eq!(count,1);
+    }
+    #[test]
+    fn interruption_between_file_renames_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("debtchaser.sqlite3");
+        let db = crate::storage::open(&db_path).unwrap();
+        create_person(&db,"Fictional Example").unwrap();
+        let path = dir.path().join("saved.sqlite3");
+        manual_backup(&db,&path).unwrap();
+        stage_restore(&db,&db_path,&path).unwrap();
+        drop(db);
+        // Model a crash after the original is moved out, before the stage
+        // is installed. On next launch no empty database may be created.
+        fs::rename(&db_path,dir.path().join(ORIGINAL)).unwrap();
+        assert!(apply_pending(&db_path).is_err());
+        assert!(db_path.exists());
+        assert!(!is_restore_pending(&db_path));
+        let reopened = crate::storage::open(&db_path).unwrap();
+        let count: i64 = reopened.query_row(
+            "SELECT count(*) FROM people",[],|r|r.get(0)
+        ).unwrap();
+        assert_eq!(count,1);
+    }
+    #[test]
+    fn invalid_file_and_missing_staged_restore_do_not_destroy_data() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("debtchaser.sqlite3");
+        let db=crate::storage::open(&path).unwrap();
+        create_person(&db,"Test Person").unwrap();
+        let bad=dir.path().join("invalid.sqlite3");
+        fs::write(&bad,b"not sqlite").unwrap();
+        assert!(inspect(&bad).is_err());
+        let copy=dir.path().join("saved.sqlite3");
+        manual_backup(&db,&copy).unwrap();
+        stage_restore(&db,&path,&copy).unwrap();
+        drop(db);
+        fs::remove_file(dir.path().join(STAGED)).unwrap();
+        assert!(apply_pending(&path).is_err());
+        assert!(!is_restore_pending(&path));
+        let reopened=crate::storage::open(&path).unwrap();
+        assert_eq!(reopened.query_row("SELECT count(*) FROM people",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    }
+    #[test]
     fn a_daily_backup_is_not_created_for_empty_data() {
         let dir=tempfile::tempdir().unwrap();
         let path=dir.path().join("debtchaser.sqlite3");
