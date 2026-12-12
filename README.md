@@ -20,6 +20,7 @@ A native, offline, Windows-only debt and installment tracker built in **Rust**, 
 - Reviewed one-time migration from the seven-sheet OnlyOffice/Excel workbook (.xlsx/.ods).
 - Preserves older undated payments as opening balances, without inventing transaction dates or double-counting dated repayments.
 - Exports debts and payments as German-locale UTF-8 CSV with spreadsheet-formula injection protection.
+- Sparkasse CSV-CAMT import preview, matching suggestions, duplicate checks, and explicit two-step approval. No online banking connection.
 
 ## Local data and privacy
 
@@ -27,7 +28,7 @@ DebtChaser does not need an account or internet access. Database files are store
 
 `%LOCALAPPDATA%\\DebtChaser\\debtchaser.sqlite3`
 
-**Never upload real debts, names, bank exports, or financial databases to this public repository.** The source code and tests use fictional examples only. See [Privacy](docs/PRIVACY.md).
+**Never upload real debts, names, bank exports, or financial databases to this public repository.** The source code and tests use fictional examples only. See [Privacy](docs/PRIVACY.md) and [bank import safety](docs/BANK_IMPORT.md).
 
 ## Code structure
 
@@ -39,6 +40,7 @@ DebtChaser does not need an account or internet access. Database files are store
 | `src/history.rs` | Transaction history including reversed and replaced payments |
 | `src/legacy.rs` | One-time historical workbook parser, reconciliation, preview and atomic import |
 | `src/export.rs` | Explicit local semicolon-delimited CSV export |
+| `src/bank.rs` | Local Sparkasse CSV parser, deduplication, suggested matches and atomic approval |
 | `src/catalog.rs` | Editing, archiving, filtering and sorting |
 | `src/dashboard.rs` | Separated totals by debt direction |
 | `src/storage.rs` | SQLite initialization and migrations |
@@ -49,7 +51,7 @@ DebtChaser does not need an account or internet access. Database files are store
 1. **Foundation:** data model, validations, safety, migrations (source written, testing pending).
 2. **Desktop UI:** dashboard, people, debts and installments (initial code written, testing pending).
 3. **Financial operations:** payment history, corrections and improved editing (initial code written, testing pending).
-4. **Migration:** OnlyOffice/Excel preview + one-time import + CSV export (source written, testing pending). Sparkasse CSV review/deduplication comes next.
+4. **Migration:** OnlyOffice/Excel preview + one-time import + CSV export + Sparkasse CSV-CAMT preview/deduplication and approval (source written, testing pending).
 5. **v1:** compile, test, fix, package and release a Windows executable.
 
 Development happens on `feature/foundation`. Changes are not merged or released until tested. No GitHub Actions workflow is configured at this stage.
