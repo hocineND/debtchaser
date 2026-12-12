@@ -12,6 +12,9 @@ A native, offline, Windows-only debt and installment tracker built in **Rust**, 
 - An overview with distinct payable, receivable, repaid and collected totals.
 - Native desktop navigation, person management, debt entry and installment forms.
 - Search, sorting, archiving, and reversible payment records.
+- Full transaction history, optional display of reversed entries, and search by person/method/date/notes.
+- Audited payment corrections: originals remain visible as reversed records linked to their replacements.
+- Inline edit panels for people and debt details, with explicit confirmation and error handling.
 - German date entry (`DD.MM.YYYY`), ISO dates in SQLite.
 - Versioned database schema and debt edit history.
 
@@ -29,7 +32,8 @@ DebtChaser does not need an account or internet access. Database files are store
 | --- | --- |
 | `src/ui.rs` | Native Iced interface and desktop interactions |
 | `src/locale.rs` | EUR / German date presentation and validation |
-| `src/ledger.rs` | Person creation, debts, installments, reversals |
+| `src/ledger.rs` | Person creation, debts, installments, reversals and atomic corrections |
+| `src/history.rs` | Transaction history including reversed and replaced payments |
 | `src/catalog.rs` | Editing, archiving, filtering and sorting |
 | `src/dashboard.rs` | Separated totals by debt direction |
 | `src/storage.rs` | SQLite initialization and migrations |
@@ -39,7 +43,7 @@ DebtChaser does not need an account or internet access. Database files are store
 
 1. **Foundation:** data model, validations, safety, migrations (source written, testing pending).
 2. **Desktop UI:** dashboard, people, debts and installments (initial code written, testing pending).
-3. **Financial operations:** payment history and corrections, improved editing.
+3. **Financial operations:** payment history, corrections and improved editing (initial code written, testing pending).
 4. **Migration:** import from OnlyOffice/Excel and safe bank CSV review.
 5. **v1:** compile, test, fix, package and release a Windows executable.
 
