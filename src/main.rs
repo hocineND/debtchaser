@@ -4,6 +4,7 @@ mod catalog;
 mod dashboard;
 mod history;
 mod legacy;
+mod bank;
 mod export;
 mod locale;
 mod ui;
