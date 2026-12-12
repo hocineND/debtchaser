@@ -9,12 +9,13 @@ use rusqlite::Connection;
 use crate::{
     catalog::{self, DebtFilter, DebtRow, DebtSort, Person, SortOrder},
     dashboard::{self, Dashboard},
+    history::{self, PaymentRow},
     ledger::{self, Direction, Method},
     locale, storage,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page { Overview, People, Debts }
+enum Page { Overview, People, Debts, Transactions }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PersonChoice { id: i64, name: String }
@@ -32,6 +33,16 @@ impl fmt::Display for PaymentMethod {
             Self::Cash => "Cash",
             Self::Other => "Other",
         })
+    }
+}
+impl From<Method> for PaymentMethod {
+    fn from(value: Method) -> Self {
+        match value {
+            Method::Sparkasse => Self::Sparkasse,
+            Method::Revolut => Self::Revolut,
+            Method::Cash => Self::Cash,
+            Method::Other => Self::Other,
+        }
     }
 }
 impl From<PaymentMethod> for Method {
@@ -56,6 +67,11 @@ enum Message {
     PersonDraft(String),
     SavePerson,
     SetPersonArchived(i64, bool),
+    StartPersonEdit(i64),
+    PersonEditName(String),
+    PersonEditNotes(String),
+    SavePersonEdit,
+    CancelPersonEdit,
     ChoosePerson(PersonChoice),
     ChooseDirection(Direction),
     DebtAmount(String),
@@ -69,6 +85,27 @@ enum Message {
     ChoosePaymentMethod(PaymentMethod),
     SavePayment,
     SetDebtArchived(i64, bool),
+    StartDebtEdit(i64),
+    DebtEditAmount(String),
+    DebtEditDate(String),
+    DebtEditDescription(String),
+    SaveDebtEdit,
+    CancelDebtEdit,
+    PaymentNotes(String),
+    HistorySearch(String),
+    ToggleReversed,
+    StartCorrection(i64),
+    CorrectionAmount(String),
+    CorrectionDate(String),
+    CorrectionNotes(String),
+    CorrectionReason(String),
+    CorrectionMethod(PaymentMethod),
+    SaveCorrection,
+    CancelCorrection,
+    RequestReversal(i64),
+    ReversalReason(String),
+    ConfirmReversal,
+    CancelReversal,
 }
 
 pub fn run() -> iced::Result {
@@ -85,6 +122,7 @@ struct App {
     notice: Option<String>,
     people: Vec<Person>,
     debts: Vec<DebtRow>,
+    payments: Vec<PaymentRow>,
     summary: Dashboard,
     people_search: String,
     debts_search: String,
@@ -92,15 +130,33 @@ struct App {
     sort: DebtSort,
     sort_order: SortOrder,
     person_draft: String,
+    editing_person: Option<i64>,
+    person_edit_name: String,
+    person_edit_notes: String,
     selected_person: Option<PersonChoice>,
     direction: Direction,
     debt_amount: String,
     debt_date: String,
     debt_description: String,
     selected_debt: Option<i64>,
+    editing_debt: Option<i64>,
+    debt_edit_amount: String,
+    debt_edit_date: String,
+    debt_edit_description: String,
     payment_amount: String,
     payment_date: String,
+    payment_notes: String,
     payment_method: PaymentMethod,
+    history_search: String,
+    show_reversed: bool,
+    correcting_payment: Option<i64>,
+    correction_amount: String,
+    correction_date: String,
+    correction_notes: String,
+    correction_reason: String,
+    correction_method: PaymentMethod,
+    pending_reversal: Option<i64>,
+    reversal_reason: String,
 }
 
 impl App {
@@ -119,6 +175,7 @@ impl App {
             notice,
             people: Vec::new(),
             debts: Vec::new(),
+            payments: Vec::new(),
             summary: Dashboard::default(),
             people_search: String::new(),
             debts_search: String::new(),
@@ -126,15 +183,33 @@ impl App {
             sort: DebtSort::Person,
             sort_order: SortOrder::Asc,
             person_draft: String::new(),
+            editing_person: None,
+            person_edit_name: String::new(),
+            person_edit_notes: String::new(),
             selected_person: None,
             direction: Direction::IOwe,
             debt_amount: String::new(),
             debt_date: String::new(),
             debt_description: String::new(),
             selected_debt: None,
+            editing_debt: None,
+            debt_edit_amount: String::new(),
+            debt_edit_date: String::new(),
+            debt_edit_description: String::new(),
             payment_amount: String::new(),
             payment_date: String::new(),
+            payment_notes: String::new(),
             payment_method: PaymentMethod::Sparkasse,
+            history_search: String::new(),
+            show_reversed: false,
+            correcting_payment: None,
+            correction_amount: String::new(),
+            correction_date: String::new(),
+            correction_notes: String::new(),
+            correction_reason: String::new(),
+            correction_method: PaymentMethod::Sparkasse,
+            pending_reversal: None,
+            reversal_reason: String::new(),
         };
         app.reload();
         app
@@ -153,18 +228,28 @@ impl App {
             sort: self.sort,
             order: self.sort_order,
         };
-        let result: rusqlite::Result<(Vec<Person>, Vec<DebtRow>, Dashboard)> = (|| {
+        let result: rusqlite::Result<(Vec<Person>, Vec<DebtRow>, Dashboard, Vec<PaymentRow>)> = (|| {
             Ok((
                 catalog::list_people(db, None, true)?,
                 catalog::list_debts(db, &filter)?,
                 dashboard::totals(db)?,
+                history::list_payments(db, None, true)?,
             ))
         })();
         match result {
-            Ok((people, debts, summary)) => {
+            Ok((people, debts, summary, payments)) => {
+                let chosen_id = self.selected_person.as_ref().map(|p| p.id);
                 self.people = people;
                 self.debts = debts;
+                self.payments = payments;
                 self.summary = summary;
+                self.selected_person = chosen_id.and_then(|id|
+                    self.people.iter().find(|person| person.id == id && !person.archived)
+                        .map(|person| PersonChoice {
+                            id: person.id,
+                            name: person.name.clone(),
+                        })
+                );
                 if self.selected_debt.is_some()
                     && !self.debts.iter().any(|debt| Some(debt.id) == self.selected_debt) {
                     self.selected_debt = None;
