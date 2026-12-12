@@ -3,7 +3,10 @@ use rusqlite::{params, Connection, OptionalExtension, Result};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction { IOwe, OwedToMe }
 impl Direction {
-    fn as_str(self) -> &'static str { match self { Self::IOwe => "i_owe", Self::OwedToMe => "owed_to_me" } }
+    pub(crate) fn as_str(self) -> &'static str { match self { Self::IOwe => "i_owe", Self::OwedToMe => "owed_to_me" } }
+    pub(crate) fn from_db(value: &str) -> Result<Self> {
+        match value { "i_owe" => Ok(Self::IOwe), "owed_to_me" => Ok(Self::OwedToMe), _ => Err(rusqlite::Error::InvalidQuery) }
+    }
 }
 #[derive(Debug, Clone, Copy)]
 pub enum Method { Sparkasse, Revolut, Cash, Other }
@@ -14,7 +17,7 @@ impl Method {
 pub struct Balance { pub principal_cents: i64, pub paid_cents: i64, pub remaining_cents: i64 }
 
 fn invalid() -> rusqlite::Error { rusqlite::Error::InvalidQuery }
-fn check_date(date: &str) -> Result<()> {
+pub(crate) fn check_date(date: &str) -> Result<()> {
     let b = date.as_bytes();
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' { return Err(invalid()); }
     let parts: Vec<_> = date.split('-').map(str::parse::<u32>).collect();
@@ -34,6 +37,11 @@ pub fn create_person(db: &Connection, name: &str) -> Result<i64> {
 pub fn create_debt(db: &Connection, person_id: i64, direction: Direction, principal_cents: i64, opened_on: &str, description: &str) -> Result<i64> {
     if principal_cents <= 0 { return Err(invalid()); }
     check_date(opened_on)?;
+    let active: Option<i64> = db.query_row(
+        "SELECT id FROM people WHERE id = ?1 AND archived = 0",
+        [person_id], |r| r.get(0),
+    ).optional()?;
+    if active.is_none() { return Err(invalid()); }
     db.execute("INSERT INTO debts(person_id,direction,principal_cents,opened_on,description) VALUES (?1,?2,?3,?4,?5)",
         params![person_id, direction.as_str(), principal_cents, opened_on, description])?;
     Ok(db.last_insert_rowid())
