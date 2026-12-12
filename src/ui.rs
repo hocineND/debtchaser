@@ -1,5 +1,5 @@
 //! Native Windows interface. All screens load real SQLite records; no sample financial data.
-use std::{fmt, collections::BTreeMap};
+use std::{fmt, collections::BTreeMap, path::PathBuf};
 use iced::{Element, Length, Theme};
 use iced::widget::{
     button, column, container, pick_list, row, scrollable, text, text_input, Column,
@@ -11,11 +11,11 @@ use crate::{
     dashboard::{self, Dashboard},
     history::{self, PaymentRow},
     ledger::{self, Direction, Method},
-    bank, legacy, export, locale, storage,
+    bank, legacy, export, locale, storage, recovery,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page { Overview, People, Debts, Transactions, ImportExport }
+enum Page { Overview, People, Debts, Transactions, ImportExport, Backups }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PersonChoice { id: i64, name: String }
@@ -134,6 +134,12 @@ enum Message {
     CancelBankApprovals,
     ConfirmBankApprovals,
     ShowMoreBankRows,
+    BackupNow,
+    SaveBackupAs,
+    ChooseRestore,
+    CancelRestorePreview,
+    StageRestore,
+    CancelPendingRestore,
 }
 
 pub fn run() -> iced::Result {
@@ -145,6 +151,10 @@ pub fn run() -> iced::Result {
 
 struct App {
     db: Option<Connection>,
+    database_path: Option<PathBuf>,
+    backups: Vec<recovery::BackupInfo>,
+    restore_candidate: Option<(PathBuf, recovery::BackupSummary)>,
+    restore_pending: bool,
     page: Page,
     dark: bool,
     notice: Option<String>,
@@ -195,15 +205,41 @@ struct App {
 
 impl App {
     fn new() -> Self {
-        let opened = storage::default_database_path()
-            .map_err(|e| e.to_string())
-            .and_then(|path| storage::open(&path).map_err(|e| e.to_string()));
-        let (db, notice) = match opened {
-            Ok(db) => (Some(db), None),
-            Err(error) => (None, Some(format!("Could not open your local database: {error}"))),
+        let opened: Result<(Connection, PathBuf, bool, Option<String>), String> = (|| {
+            let path = storage::default_database_path().map_err(|e| e.to_string())?;
+            let result = recovery::apply_pending(&path);
+            if result.is_err() && !path.exists() {
+                return Err(format!("Your existing database could not be recovered: {}",
+                    result.err().unwrap_or_default()));
+            }
+            let db = storage::open(&path).map_err(|e| e.to_string())?;
+            let mut messages = Vec::new();
+            match result {
+                Ok(true) => messages.push("A previously queued restore was applied successfully.".to_owned()),
+                Ok(false) => {},
+                Err(error) => messages.push(format!("Restore warning: {error}")),
+            }
+            if let Err(error) = recovery::auto_backup(&db, &path) {
+                messages.push(format!("Automatic backup warning: {error}"));
+            }
+            let pending = recovery::is_restore_pending(&path);
+            Ok((db, path, pending, if messages.is_empty() {
+                None
+            } else {
+                Some(messages.join("  "))
+            }))
+        })();
+        let (db, database_path, restore_pending, notice) = match opened {
+            Ok((db, path, pending, notice)) => (Some(db), Some(path), pending, notice),
+            Err(error) => (None, None, false,
+                Some(format!("Could not open your local database: {error}"))),
         };
         let mut app = Self {
             db,
+            database_path,
+            backups: Vec::new(),
+            restore_candidate: None,
+            restore_pending,
             page: Page::Overview,
             dark: false,
             notice,
@@ -252,6 +288,7 @@ impl App {
             bank_show_count: 40,
         };
         app.reload();
+        app.refresh_backups();
         app
     }
 
