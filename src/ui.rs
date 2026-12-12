@@ -550,6 +550,120 @@ impl App {
             }
             Message::ExportDebts => self.export_csv(true),
             Message::ExportPayments => self.export_csv(false),
+            Message::LoadBank => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Sparkasse CSV-CAMT", &["csv"])
+                    .pick_file() {
+                    let result = self.db.as_ref()
+                        .ok_or_else(|| "Local database is unavailable".to_owned())
+                        .and_then(|db| bank::preview(db, &path));
+                    self.bank_selected.clear();
+                    self.bank_confirming = false;
+                    match result {
+                        Ok(preview) => {
+                            let available = preview.rows.iter().filter(|r| r.selectable()).count();
+                            self.notice = Some(format!(
+                                "Bank CSV reviewed locally: {available} eligible rows. Nothing was imported."
+                            ));
+                            self.bank_preview = Some(preview);
+                        }
+                        Err(error) => {
+                            self.bank_preview = None;
+                            self.notice = Some(format!("Bank file rejected: {error}"));
+                        }
+                    }
+                }
+            }
+            Message::DiscardBank => {
+                self.bank_preview = None;
+                self.bank_selected.clear();
+                self.bank_confirming = false;
+                self.notice = Some("Bank preview discarded without recording a payment.".into());
+            }
+            Message::ChooseBankDebt(index, choice) => {
+                let row = self.bank_preview.as_ref()
+                    .and_then(|preview| preview.rows.iter().find(|r| r.index == index));
+                let candidate = self.bank_debts.iter().find(|debt|
+                    debt.id == choice.id && !debt.archived
+                );
+                match (row, candidate, self.db.as_ref()) {
+                    (Some(row), Some(debt), Some(db)) if row.selectable()
+                        && debt.direction == row.direction()
+                        && debt.remaining_cents >= row.amount_cents() => {
+                        match bank::possible_manual_match(db, row, debt.id) {
+                            Ok(possible_manual_duplicate) => {
+                                self.bank_selected.insert(index, BankSelection {
+                                    debt_id: debt.id,
+                                    possible_manual_duplicate,
+                                    allow_manual_duplicate: false,
+                                });
+                                self.bank_confirming = false;
+                            }
+                            Err(error) => self.notice = Some(format!("Cannot check payments: {error}")),
+                        }
+                    }
+                    _ => self.notice = Some("Choose an eligible active debt for this bank row.".into()),
+                }
+            }
+            Message::ClearBankDebt(index) => {
+                self.bank_selected.remove(&index);
+                self.bank_confirming = false;
+            }
+            Message::ToggleBankManualOverride(index) => {
+                if let Some(selection) = self.bank_selected.get_mut(&index) {
+                    if selection.possible_manual_duplicate {
+                        selection.allow_manual_duplicate = !selection.allow_manual_duplicate;
+                        self.bank_confirming = false;
+                    }
+                }
+            }
+            Message::ReviewBankApprovals => {
+                if self.bank_selected.is_empty() {
+                    self.notice = Some("Select a debt for at least one bank transaction first.".into());
+                } else if self.bank_selected.values().any(|entry|
+                    entry.possible_manual_duplicate && !entry.allow_manual_duplicate) {
+                    self.notice = Some(
+                        "Review possible manually recorded duplicates before confirming.".into()
+                    );
+                } else {
+                    self.bank_confirming = true;
+                }
+            }
+            Message::CancelBankApprovals => self.bank_confirming = false,
+            Message::ConfirmBankApprovals => {
+                if !self.bank_confirming {
+                    self.notice = Some("Review your selected bank payments before confirmation.".into());
+                } else {
+                    let approvals: Vec<bank::Approval> = self.bank_selected.iter()
+                        .map(|(&index, selection)| bank::Approval {
+                            index,
+                            debt_id: selection.debt_id,
+                            allow_manual_match: selection.allow_manual_duplicate
+                                && selection.possible_manual_duplicate,
+                        }).collect();
+                    let result = (|| {
+                        let preview = self.bank_preview.as_ref()
+                            .ok_or_else(|| "No bank file is being reviewed.".to_owned())?;
+                        let db = self.db.as_mut()
+                            .ok_or_else(|| "Local database is unavailable.".to_owned())?;
+                        bank::commit(db, preview, &approvals)
+                    })();
+                    self.bank_confirming = false;
+                    match result {
+                        Ok(imported) => {
+                            self.bank_preview = None;
+                            self.bank_selected.clear();
+                            self.reload();
+                            self.notice = Some(format!(
+                                "{imported} bank transaction(s) recorded as repayments."
+                            ));
+                        }
+                        Err(error) => self.notice = Some(format!(
+                            "No bank payments were recorded: {error}"
+                        )),
+                    }
+                }
+            }
         }
     }
 
