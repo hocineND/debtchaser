@@ -91,6 +91,14 @@ pub fn inspect(path: &Path) -> Result<BackupSummary, String> {
     if version != Some(SCHEMA_VERSION) {
         return Err(format!("Unsupported backup schema {:?}; expected version {SCHEMA_VERSION}", version));
     }
+    let installed: i64 = db.query_row(
+        "SELECT count(*) FROM schema_migrations
+         WHERE version BETWEEN 1 AND ?1",
+        [SCHEMA_VERSION], |r| r.get(0),
+    ).map_err(problem)?;
+    if installed != SCHEMA_VERSION {
+        return Err("Backup migration history is incomplete".into());
+    }
     for table in ["people", "debts", "payments", "debt_balances",
                   "debt_history", "legacy_workbook_import", "imported_bank_payments"] {
         let found: i64 = db.query_row(
@@ -402,6 +410,16 @@ mod tests {
         assert_eq!(remaining,10_000);
         assert!(list_backups(&db_path).unwrap().len()>=2);
     }
+    #[test]
+    fn incomplete_migration_history_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("debtchaser.sqlite3");
+        let db = crate::storage::open(&db_path).unwrap();
+        db.execute("DELETE FROM schema_migrations WHERE version = 2", []).unwrap();
+        drop(db);
+        assert!(inspect(&db_path).is_err());
+    }
+
     #[test]
     fn corrupt_restore_candidate_does_not_change_live_data() {
         let dir=tempfile::tempdir().unwrap();
