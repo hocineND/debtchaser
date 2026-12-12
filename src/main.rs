@@ -1,4 +1,5 @@
 mod storage;
+mod recovery;
 mod ledger;
 mod catalog;
 mod dashboard;
