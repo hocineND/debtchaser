@@ -1,0 +1,568 @@
+//! Native Windows interface. All screens load real SQLite records; no sample financial data.
+use std::fmt;
+use iced::{Element, Length, Theme};
+use iced::widget::{
+    button, column, container, pick_list, row, scrollable, text, text_input, Column,
+};
+use rusqlite::Connection;
+
+use crate::{
+    catalog::{self, DebtFilter, DebtRow, DebtSort, Person, SortOrder},
+    dashboard::{self, Dashboard},
+    ledger::{self, Direction, Method},
+    locale, storage,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page { Overview, People, Debts }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PersonChoice { id: i64, name: String }
+impl fmt::Display for PersonChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.name.fmt(f) }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaymentMethod { Sparkasse, Revolut, Cash, Other }
+impl fmt::Display for PaymentMethod {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Sparkasse => "Sparkasse",
+            Self::Revolut => "Revolut",
+            Self::Cash => "Cash",
+            Self::Other => "Other",
+        })
+    }
+}
+impl From<PaymentMethod> for Method {
+    fn from(value: PaymentMethod) -> Self {
+        match value {
+            PaymentMethod::Sparkasse => Method::Sparkasse,
+            PaymentMethod::Revolut => Method::Revolut,
+            PaymentMethod::Cash => Method::Cash,
+            PaymentMethod::Other => Method::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    Navigate(Page),
+    ToggleTheme,
+    Refresh,
+    PersonSearch(String),
+    DebtSearch(String),
+    ToggleArchived,
+    PersonDraft(String),
+    SavePerson,
+    SetPersonArchived(i64, bool),
+    ChoosePerson(PersonChoice),
+    ChooseDirection(Direction),
+    DebtAmount(String),
+    DebtDate(String),
+    DebtDescription(String),
+    SaveDebt,
+    ChangeSort(DebtSort),
+    SelectDebt(i64),
+    PaymentAmount(String),
+    PaymentDate(String),
+    ChoosePaymentMethod(PaymentMethod),
+    SavePayment,
+    SetDebtArchived(i64, bool),
+}
+
+pub fn run() -> iced::Result {
+    iced::application(App::new, App::update, App::view)
+        .title("DebtChaser")
+        .theme(App::theme)
+        .run()
+}
+
+struct App {
+    db: Option<Connection>,
+    page: Page,
+    dark: bool,
+    notice: Option<String>,
+    people: Vec<Person>,
+    debts: Vec<DebtRow>,
+    summary: Dashboard,
+    people_search: String,
+    debts_search: String,
+    show_archived: bool,
+    sort: DebtSort,
+    sort_order: SortOrder,
+    person_draft: String,
+    selected_person: Option<PersonChoice>,
+    direction: Direction,
+    debt_amount: String,
+    debt_date: String,
+    debt_description: String,
+    selected_debt: Option<i64>,
+    payment_amount: String,
+    payment_date: String,
+    payment_method: PaymentMethod,
+}
+
+impl App {
+    fn new() -> Self {
+        let opened = storage::default_database_path()
+            .map_err(|e| e.to_string())
+            .and_then(|path| storage::open(&path).map_err(|e| e.to_string()));
+        let (db, notice) = match opened {
+            Ok(db) => (Some(db), None),
+            Err(error) => (None, Some(format!("Could not open your local database: {error}"))),
+        };
+        let mut app = Self {
+            db,
+            page: Page::Overview,
+            dark: false,
+            notice,
+            people: Vec::new(),
+            debts: Vec::new(),
+            summary: Dashboard::default(),
+            people_search: String::new(),
+            debts_search: String::new(),
+            show_archived: false,
+            sort: DebtSort::Person,
+            sort_order: SortOrder::Asc,
+            person_draft: String::new(),
+            selected_person: None,
+            direction: Direction::IOwe,
+            debt_amount: String::new(),
+            debt_date: String::new(),
+            debt_description: String::new(),
+            selected_debt: None,
+            payment_amount: String::new(),
+            payment_date: String::new(),
+            payment_method: PaymentMethod::Sparkasse,
+        };
+        app.reload();
+        app
+    }
+
+    fn theme(&self) -> Theme {
+        if self.dark { Theme::Dark } else { Theme::Light }
+    }
+
+    fn reload(&mut self) {
+        let Some(db) = self.db.as_ref() else { return };
+        let filter = DebtFilter {
+            direction: None,
+            search: Some(&self.debts_search),
+            include_archived: self.show_archived,
+            sort: self.sort,
+            order: self.sort_order,
+        };
+        let result = (|| {
+            Ok((
+                catalog::list_people(db, None, true)?,
+                catalog::list_debts(db, &filter)?,
+                dashboard::totals(db)?,
+            ))
+        })();
+        match result {
+            Ok((people, debts, summary)) => {
+                self.people = people;
+                self.debts = debts;
+                self.summary = summary;
+                if self.selected_debt.is_some()
+                    && !self.debts.iter().any(|debt| Some(debt.id) == self.selected_debt) {
+                    self.selected_debt = None;
+                }
+            }
+            Err(error) => self.notice = Some(format!("Failed to read local data: {error}")),
+        }
+    }
+
+    fn finish(&mut self, result: Result<(), String>, confirmation: &'static str) -> bool {
+        match result {
+            Ok(()) => {
+                self.reload();
+                self.notice = Some(confirmation.into());
+                true
+            }
+            Err(error) => {
+                self.notice = Some(error);
+                false
+            }
+        }
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message::Navigate(page) => self.page = page,
+            Message::ToggleTheme => self.dark = !self.dark,
+            Message::Refresh => self.reload(),
+            Message::PersonSearch(value) => self.people_search = value,
+            Message::DebtSearch(value) => {
+                self.debts_search = value;
+                self.reload();
+            }
+            Message::ToggleArchived => {
+                self.show_archived = !self.show_archived;
+                self.reload();
+            }
+            Message::PersonDraft(value) => self.person_draft = value,
+            Message::SavePerson => {
+                let result = self.db.as_ref().ok_or_else(|| "Database unavailable".to_owned())
+                    .and_then(|db| ledger::create_person(db, &self.person_draft)
+                        .map(|_| ()).map_err(|e| format!("Could not add person: {e}")));
+                if self.finish(result, "Person added.") { self.person_draft.clear(); }
+            }
+            Message::SetPersonArchived(id, archived) => {
+                let result = self.db.as_mut().ok_or_else(|| "Database unavailable".to_owned())
+                    .and_then(|db| catalog::set_person_archived(db, id, archived)
+                        .map(|_| ()).map_err(|e| format!("Cannot change person archive status (open debts must remain visible): {e}")));
+                self.finish(result, "Person updated.");
+            }
+            Message::ChoosePerson(person) => self.selected_person = Some(person),
+            Message::ChooseDirection(value) => self.direction = value,
+            Message::DebtAmount(value) => self.debt_amount = value,
+            Message::DebtDate(value) => self.debt_date = value,
+            Message::DebtDescription(value) => self.debt_description = value,
+            Message::SaveDebt => {
+                let result = (|| {
+                    let person_id = self.selected_person.as_ref()
+                        .map(|p| p.id).ok_or_else(|| "Choose a person first.".to_owned())?;
+                    let amount = locale::euro_cents(&self.debt_amount).map_err(str::to_owned)?;
+                    let date = locale::iso_date(&self.debt_date).map_err(str::to_owned)?;
+                    let db = self.db.as_ref().ok_or_else(|| "Database unavailable".to_owned())?;
+                    ledger::create_debt(db, person_id, self.direction, amount, &date, &self.debt_description)
+                        .map(|_| ()).map_err(|e| format!("Could not create debt: {e}"))
+                })();
+                if self.finish(result, "Debt created.") {
+                    self.debt_amount.clear();
+                    self.debt_date.clear();
+                    self.debt_description.clear();
+                }
+            }
+            Message::ChangeSort(sort) => {
+                if self.sort == sort {
+                    self.sort_order = match self.sort_order {
+                        SortOrder::Asc => SortOrder::Desc,
+                        SortOrder::Desc => SortOrder::Asc,
+                    };
+                } else {
+                    self.sort = sort;
+                    self.sort_order = SortOrder::Asc;
+                }
+                self.reload();
+            }
+            Message::SelectDebt(id) => self.selected_debt = Some(id),
+            Message::PaymentAmount(value) => self.payment_amount = value,
+            Message::PaymentDate(value) => self.payment_date = value,
+            Message::ChoosePaymentMethod(method) => self.payment_method = method,
+            Message::SavePayment => {
+                let result = (|| {
+                    let debt_id = self.selected_debt.ok_or_else(|| "Choose a debt first.".to_owned())?;
+                    let amount = locale::euro_cents(&self.payment_amount).map_err(str::to_owned)?;
+                    let date = locale::iso_date(&self.payment_date).map_err(str::to_owned)?;
+                    let db = self.db.as_mut().ok_or_else(|| "Database unavailable".to_owned())?;
+                    ledger::record_payment(db, debt_id, amount, &date, self.payment_method.into(), "")
+                        .map(|_| ()).map_err(|e| format!("Payment not saved (check the remaining balance): {e}"))
+                })();
+                if self.finish(result, "Installment recorded.") {
+                    self.payment_amount.clear();
+                    self.payment_date.clear();
+                }
+            }
+            Message::SetDebtArchived(id, archived) => {
+                let result = self.db.as_mut().ok_or_else(|| "Database unavailable".to_owned())
+                    .and_then(|db| catalog::set_debt_archived(db, id, archived)
+                        .map(|_| ()).map_err(|e| format!("Cannot archive an unpaid debt: {e}")));
+                self.finish(result, "Debt updated.");
+            }
+        }
+    }
+
+    fn nav_button(&self, label: &'static str, page: Page) -> Element<'_, Message> {
+        button(label)
+            .on_press(Message::Navigate(page))
+            .style(if self.page == page { button::primary } else { button::subtle })
+            .width(Length::Fill)
+            .padding(12)
+            .into()
+    }
+
+    fn sidebar(&self) -> Element<'_, Message> {
+        let content = column![
+            text("DebtChaser").size(26),
+            text("PRIVATE FINANCIAL LEDGER").size(11),
+            text(""),
+            self.nav_button("Overview", Page::Overview),
+            self.nav_button("People", Page::People),
+            self.nav_button("Debts & installments", Page::Debts),
+            text(""),
+            button(if self.dark { "Light appearance" } else { "Dark appearance" })
+                .on_press(Message::ToggleTheme)
+                .style(button::secondary)
+                .width(Length::Fill),
+            text("Offline  •  EUR").size(12),
+        ].spacing(10).width(Length::Fill);
+        container(content).width(220).height(Length::Fill)
+            .padding(20).style(container::rounded_box).into()
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let (heading, subtitle) = match self.page {
+            Page::Overview => ("Overview", "Your debts and repayments, at a glance."),
+            Page::People => ("People", "Manage everyone you lend to or borrow from."),
+            Page::Debts => ("Debts", "Every obligation, installment, and outstanding amount."),
+        };
+        let top = row![
+            column![text(heading).size(28), text(subtitle).size(14)].spacing(4)
+                .width(Length::Fill),
+            button("Refresh").on_press(Message::Refresh).style(button::secondary),
+        ].spacing(12);
+        let content = match self.page {
+            Page::Overview => self.overview(),
+            Page::People => self.people_screen(),
+            Page::Debts => self.debts_screen(),
+        };
+        let mut main = column![top].spacing(16).width(Length::Fill).height(Length::Fill);
+        if let Some(notice) = &self.notice {
+            main = main.push(container(text(notice.as_str()).size(13))
+                .padding(12).style(container::rounded_box).width(Length::Fill));
+        }
+        main = main.push(scrollable(content).height(Length::Fill));
+        row![
+            self.sidebar(),
+            container(main).width(Length::Fill).height(Length::Fill).padding(22),
+        ].spacing(12).height(Length::Fill).into()
+    }
+
+    fn metric(title: &'static str, value: i64, description: &'static str) -> Element<'static, Message> {
+        container(column![
+            text(title).size(14),
+            text(locale::euro(value)).size(27),
+            text(description).size(12),
+        ].spacing(8)).style(container::rounded_box).padding(20)
+            .width(Length::FillPortion(1)).into()
+    }
+
+    fn overview(&self) -> Element<'_, Message> {
+        let owe = &self.summary.i_owe;
+        let receive = &self.summary.owed_to_me;
+        let mut list = column![
+            text("Recent debts").size(20),
+            text("Entries appear here as soon as you create them.").size(13),
+        ].spacing(12);
+        for debt in self.debts.iter().take(7) {
+            list = list.push(row![
+                text(debt.person_name.as_str()).width(Length::FillPortion(2)),
+                text(if debt.direction == Direction::IOwe { "I owe" } else { "Owed to me" })
+                    .width(Length::FillPortion(1)),
+                text(locale::euro(debt.remaining_cents)).width(Length::FillPortion(2)),
+            ].spacing(8));
+        }
+        if self.debts.is_empty() {
+            list = list.push(text("No debts yet. Add a person, then create your first debt."));
+        }
+        column![
+            row![
+                Self::metric("I still owe", owe.remaining_cents, "Open payable balance"),
+                Self::metric("Others owe me", receive.remaining_cents, "Open receivable balance"),
+            ].spacing(16),
+            row![
+                Self::metric("I have repaid", owe.paid_cents, "Lifetime repayments"),
+                Self::metric("I have received", receive.paid_cents, "Lifetime collections"),
+            ].spacing(16),
+            container(list).style(container::rounded_box).padding(20).width(Length::Fill),
+            button("Manage debts").on_press(Message::Navigate(Page::Debts)),
+        ].spacing(16).width(Length::Fill).into()
+    }
+
+    fn people_screen(&self) -> Element<'_, Message> {
+        let editor = container(column![
+            text("Add a person").size(20),
+            text("Use a name or nickname. No personal data is ever uploaded.").size(12),
+            row![
+                text_input("Name", &self.person_draft)
+                    .on_input(Message::PersonDraft)
+                    .on_submit(Message::SavePerson)
+                    .padding(10)
+                    .width(Length::Fill),
+                button("Add person").on_press(Message::SavePerson).style(button::primary)
+                    .padding(11),
+            ].spacing(10),
+        ].spacing(12)).padding(18).width(Length::Fill).style(container::rounded_box);
+
+        let query = self.people_search.trim().to_lowercase();
+        let mut list = column![
+            row![
+                text("Your people").size(20).width(Length::Fill),
+                button(if self.show_archived { "Hide archived" } else { "Show archived" })
+                    .on_press(Message::ToggleArchived).style(button::secondary),
+            ].spacing(12),
+            text_input("Search people...", &self.people_search)
+                .on_input(Message::PersonSearch).padding(10),
+        ].spacing(12);
+        let mut count = 0;
+        for person in self.people.iter().filter(|p| {
+            (self.show_archived || !p.archived)
+                && p.name.to_lowercase().contains(&query)
+        }) {
+            count += 1;
+            let action = if person.archived { "Restore" } else { "Archive" };
+            list = list.push(container(row![
+                column![
+                    text(person.name.as_str()).size(16),
+                    text(if person.archived { "Archived" } else { "Active" }).size(12),
+                ].spacing(2).width(Length::Fill),
+                button(action)
+                    .on_press(Message::SetPersonArchived(person.id, !person.archived))
+                    .style(button::secondary),
+            ].spacing(14)).padding(13).style(container::rounded_box).width(Length::Fill));
+        }
+        if count == 0 {
+            list = list.push(text("No matching people. Add one using the form above."));
+        }
+        column![editor, list].spacing(20).width(Length::Fill).into()
+    }
+
+    fn debts_screen(&self) -> Element<'_, Message> {
+        let mut list = column![
+            row![
+                text_input("Search names or descriptions...", &self.debts_search)
+                    .on_input(Message::DebtSearch).padding(10)
+                    .width(Length::Fill),
+                button(if self.show_archived { "Hide archived" } else { "Show archived" })
+                    .on_press(Message::ToggleArchived).style(button::secondary),
+            ].spacing(8),
+            row![
+                text("Sort:").size(13),
+                button("Person").on_press(Message::ChangeSort(DebtSort::Person))
+                    .style(button::secondary),
+                button("Date").on_press(Message::ChangeSort(DebtSort::OpenedOn))
+                    .style(button::secondary),
+                button("Amount").on_press(Message::ChangeSort(DebtSort::Principal))
+                    .style(button::secondary),
+                button("Remaining").on_press(Message::ChangeSort(DebtSort::Remaining))
+                    .style(button::secondary),
+            ].spacing(6),
+        ].spacing(12);
+        if self.debts.is_empty() {
+            list = list.push(container(column![
+                text("No debts to display").size(20),
+                text("Create a person and add a debt using the form on the right."),
+            ].spacing(8)).padding(22).style(container::rounded_box));
+        }
+        for debt in &self.debts {
+            let state = if debt.archived { "Archived" }
+                else if debt.remaining_cents == 0 { "Paid in full" }
+                else { "Outstanding" };
+            let mut actions = row![].spacing(7);
+            if debt.archived {
+                actions = actions.push(button("Restore")
+                    .on_press(Message::SetDebtArchived(debt.id, false))
+                    .style(button::secondary));
+            } else if debt.remaining_cents == 0 {
+                actions = actions.push(button("Archive")
+                    .on_press(Message::SetDebtArchived(debt.id, true))
+                    .style(button::secondary));
+            } else {
+                actions = actions.push(button("Add installment")
+                    .on_press(Message::SelectDebt(debt.id))
+                    .style(button::secondary));
+            }
+            list = list.push(container(column![
+                row![
+                    text(debt.person_name.as_str()).size(18).width(Length::Fill),
+                    text(if debt.direction == Direction::IOwe { "I owe" } else { "Owed to me" })
+                        .size(12),
+                ].spacing(8),
+                text(debt.description.as_str()).size(12),
+                row![
+                    text(format!("Remaining  {}", locale::euro(debt.remaining_cents)))
+                        .width(Length::Fill),
+                    text(format!("of {}", locale::euro(debt.principal_cents)))
+                        .size(13),
+                ].spacing(8),
+                row![
+                    text(format!("{}  ·  {}", locale::german_date(&debt.opened_on), state))
+                        .size(12).width(Length::Fill),
+                    actions,
+                ],
+            ].spacing(8)).padding(16).style(container::rounded_box).width(Length::Fill));
+        }
+
+        let editor = column![
+            self.debt_form(),
+            self.payment_form(),
+        ].spacing(16).width(Length::FillPortion(2));
+        row![
+            list.width(Length::FillPortion(3)),
+            editor,
+        ].spacing(16).width(Length::Fill).into()
+    }
+
+    fn debt_form(&self) -> Element<'_, Message> {
+        let choices: Vec<PersonChoice> = self.people.iter().filter(|p| !p.archived)
+            .map(|p| PersonChoice { id: p.id, name: p.name.clone() }).collect();
+        let person_select: Element<'_, Message> = if choices.is_empty() {
+            text("Add an active person first.").into()
+        } else {
+            pick_list(choices, self.selected_person.clone(), Message::ChoosePerson)
+                .width(Length::Fill).into()
+        };
+        let content = column![
+            text("New debt").size(20),
+            text("Person").size(13),
+            person_select,
+            row![
+                button("I owe")
+                    .style(if self.direction == Direction::IOwe { button::primary } else { button::secondary })
+                    .on_press(Message::ChooseDirection(Direction::IOwe)),
+                button("Owed to me")
+                    .style(if self.direction == Direction::OwedToMe { button::primary } else { button::secondary })
+                    .on_press(Message::ChooseDirection(Direction::OwedToMe)),
+            ].spacing(8),
+            text("Original amount (EUR)").size(13),
+            text_input("1.234,56", &self.debt_amount)
+                .on_input(Message::DebtAmount).padding(10),
+            text("Opening date").size(13),
+            text_input("DD.MM.YYYY", &self.debt_date)
+                .on_input(Message::DebtDate).padding(10),
+            text("Description (optional)").size(13),
+            text_input("What was this for?", &self.debt_description)
+                .on_input(Message::DebtDescription).padding(10),
+            button("Create debt").on_press(Message::SaveDebt)
+                .style(button::primary).padding(11).width(Length::Fill),
+        ].spacing(9);
+        container(content).padding(18).style(container::rounded_box)
+            .width(Length::Fill).into()
+    }
+
+    fn payment_form(&self) -> Element<'_, Message> {
+        let Some(debt) = self.selected_debt
+            .and_then(|id| self.debts.iter().find(|d| d.id == id)) else {
+            return container(column![
+                text("Record installment").size(20),
+                text("Choose 'Add installment' on an outstanding debt to record a payment."),
+            ].spacing(10)).padding(18).style(container::rounded_box).width(Length::Fill).into();
+        };
+        let choices = [
+            PaymentMethod::Sparkasse,
+            PaymentMethod::Revolut,
+            PaymentMethod::Cash,
+            PaymentMethod::Other,
+        ];
+        container(column![
+            text("Record installment").size(20),
+            text(format!("{}  ·  {}", debt.person_name, locale::euro(debt.remaining_cents)))
+                .size(13),
+            text("Payment amount (EUR)").size(13),
+            text_input("0,00", &self.payment_amount)
+                .on_input(Message::PaymentAmount).padding(10),
+            text("Payment date").size(13),
+            text_input("DD.MM.YYYY", &self.payment_date)
+                .on_input(Message::PaymentDate).padding(10),
+            text("Payment method").size(13),
+            pick_list(choices, Some(self.payment_method), Message::ChoosePaymentMethod)
+                .width(Length::Fill),
+            button("Save installment").on_press(Message::SavePayment)
+                .style(button::primary).width(Length::Fill).padding(11),
+        ].spacing(9)).padding(18).style(container::rounded_box)
+            .width(Length::Fill).into()
+    }
+}
