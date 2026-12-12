@@ -1025,4 +1025,84 @@ impl App {
             .width(Length::Fill).into()
     }
 
+    fn import_export_screen(&self) -> Element<'_, Message> {
+        let intro = container(column![
+            text("Move your old spreadsheet into DebtChaser").size(21),
+            text("Supports the seven-sheet DebtChaser OnlyOffice/Excel workbook. All processing is local.").size(13),
+            text("1. Choose workbook   2. Review totals and dated payments   3. Confirm import").size(13),
+            text("Older undated repayments stay as opening balances, not invented transactions.").size(12),
+            button("Choose .xlsx / .ods workbook")
+                .on_press(Message::LoadLegacy).style(button::primary).padding(12),
+        ].spacing(10)).padding(18).style(container::rounded_box)
+            .width(Length::Fill);
+
+        let mut content = column![intro].spacing(18).width(Length::Fill);
+
+        if let Some(preview) = &self.import_preview {
+            let debt_sum = preview.debts.iter().map(|d| d.principal)
+                .try_fold(0i64, |sum, n| sum.checked_add(n));
+            let amount = debt_sum.map(locale::euro).unwrap_or_else(|| "Overflow".into());
+            let mut review = column![
+                text("Import preview — nothing saved yet").size(20),
+                text(format!("{} debts · {} dated payments · original amounts: {}",
+                    preview.debts.len(), preview.payments.len(), amount)),
+                text(format!("{} consistency warning(s)", preview.warnings.len())).size(13),
+            ].spacing(10);
+            if preview.warnings.is_empty() {
+                review = review.push(text("Balances reconcile. Review each imported entry below before confirming.").size(13));
+            } else {
+                review = review.push(text("Import is blocked until every warning is resolved. No rows will be imported.").size(13));
+                for warning in preview.warnings.iter().take(12) {
+                    review = review.push(text(warning.as_str()).size(12));
+                }
+                if preview.warnings.len() > 12 {
+                    review = review.push(text(format!("{} more warnings not shown.",
+                        preview.warnings.len() - 12)).size(12));
+                }
+            }
+            for debt in preview.debts.iter().take(40) {
+                review = review.push(container(column![
+                    row![
+                        text(debt.person.as_str()).width(Length::Fill),
+                        text(if debt.direction == Direction::IOwe {
+                            "I owe"
+                        } else { "Owed to me" }).size(12),
+                    ].spacing(10),
+                    text(format!("Original: {}  ·  Prior undated: {}",
+                        locale::euro(debt.principal), locale::euro(debt.opening_paid))).size(13),
+                ].spacing(4)).padding(10).style(container::rounded_box).width(Length::Fill));
+            }
+            if preview.debts.len() > 40 {
+                review = review.push(text(format!(
+                    "Showing the first 40 of {} debts.", preview.debts.len())).size(12));
+            }
+            let mut confirmation = button("Import these reviewed records")
+                .style(button::primary).padding(12);
+            if preview.warnings.is_empty() {
+                confirmation = confirmation.on_press(Message::ConfirmLegacy);
+            }
+            review = review.push(row![
+                button("Discard preview").on_press(Message::DiscardLegacy)
+                    .style(button::secondary).padding(12),
+                confirmation,
+            ].spacing(10));
+            content = content.push(container(review).padding(18)
+                .style(container::rounded_box).width(Length::Fill));
+        }
+        let exports = container(column![
+            text("Export a local backup copy").size(21),
+            text("German CSV: semicolon-separated, UTF-8 BOM, exact decimal cents.").size(13),
+            text("Exported files contain personal financial data. Keep them out of your public GitHub repository.").size(12),
+            row![
+                button("Export debts CSV").on_press(Message::ExportDebts)
+                    .style(button::secondary).padding(12),
+                button("Export transactions CSV").on_press(Message::ExportPayments)
+                    .style(button::secondary).padding(12),
+            ].spacing(10),
+            text("CSV exports are for inspection or data transfer; they are not a full SQLite backup.").size(12),
+        ].spacing(10)).padding(18).style(container::rounded_box)
+            .width(Length::Fill);
+        content.push(exports).into()
+    }
+
 }
