@@ -795,6 +795,99 @@ impl App {
                     }
                 }
             }
+            Message::BackupNow => {
+                let result = (|| {
+                    let db = self.db.as_ref().ok_or("Database is unavailable".to_owned())?;
+                    let path = self.database_path.as_ref().ok_or("Database path unavailable".to_owned())?;
+                    recovery::backup_now(db, path)
+                })();
+                match result {
+                    Ok(path) => {
+                        self.refresh_backups();
+                        self.notice = Some(format!("Private backup verified and saved: {}", path.display()));
+                    }
+                    Err(error) => self.notice = Some(format!("Backup failed: {error}")),
+                }
+            }
+            Message::SaveBackupAs => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("debtchaser-backup.sqlite3")
+                    .add_filter("SQLite backup", &["sqlite3"])
+                    .save_file() {
+                    let result = self.db.as_ref().ok_or("Database unavailable".to_owned())
+                        .and_then(|db| recovery::manual_backup(db, &path));
+                    self.notice = Some(match result {
+                        Ok(summary) => format!(
+                            "Verified backup saved locally: {} people, {} debts, {} payment records. {}",
+                            summary.people, summary.debts, summary.payments, path.display(),
+                        ),
+                        Err(error) => format!("Backup failed (existing files are never overwritten): {error}"),
+                    });
+                }
+            }
+            Message::ChooseRestore => {
+                if self.restore_pending {
+                    self.notice = Some("A restore is already queued. Cancel it or restart first.".into());
+                } else if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("SQLite backup", &["sqlite3"])
+                    .pick_file() {
+                    match recovery::inspect(&path) {
+                        Ok(summary) => {
+                            self.restore_candidate = Some((path, summary));
+                            self.notice = Some("Backup verified. Review the counts and confirm before scheduling any replacement.".into());
+                        }
+                        Err(error) => {
+                            self.restore_candidate = None;
+                            self.notice = Some(format!("Restore refused: {error}"));
+                        }
+                    }
+                }
+            }
+            Message::CancelRestorePreview => {
+                self.restore_candidate = None;
+                self.notice = Some("Restore preview cancelled. Current data is unchanged.".into());
+            }
+            Message::StageRestore => {
+                if self.restore_pending {
+                    self.notice = Some("A restore is already queued; no changes made.".into());
+                } else {
+                    let result = (|| {
+                        let (candidate, _) = self.restore_candidate.as_ref()
+                            .ok_or("Choose a backup to restore first".to_owned())?;
+                        let db = self.db.as_ref().ok_or("Database unavailable".to_owned())?;
+                        let path = self.database_path.as_ref().ok_or("Database path unavailable".to_owned())?;
+                        recovery::stage_restore(db, path, candidate)
+                    })();
+                    match result {
+                        Ok((summary, safety)) => {
+                            self.restore_candidate = None;
+                            self.restore_pending = true;
+                            self.refresh_backups();
+                            self.notice = Some(format!(
+                                "Restore queued: {} people, {} debts, {} payments. \
+                                 Close and reopen DebtChaser to apply it. Editing is now locked. \
+                                 Pre-restore backup: {}",
+                                summary.people, summary.debts, summary.payments, safety.display(),
+                            ));
+                        }
+                        Err(error) => self.notice = Some(format!("Restore was not queued: {error}")),
+                    }
+                }
+            }
+            Message::CancelPendingRestore => {
+                let result = self.database_path.as_ref()
+                    .ok_or("Database path unavailable".to_owned())
+                    .and_then(|path| recovery::cancel_pending(path));
+                match result {
+                    Ok(()) => {
+                        self.restore_pending = false;
+                        self.restore_candidate = None;
+                        self.notice = Some("Queued restore cancelled. Your existing database remains active and editing is unlocked.".into());
+                    }
+                    Err(error) => self.notice = Some(format!("Cannot cancel restore: {error}")),
+                }
+            }
+
         }
     }
 
