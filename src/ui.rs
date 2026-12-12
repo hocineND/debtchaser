@@ -74,6 +74,7 @@ enum Message {
     Navigate(Page),
     ToggleTheme,
     Refresh,
+    DismissNotice,
     PersonSearch(String),
     DebtSearch(String),
     ToggleArchived,
@@ -401,6 +402,7 @@ impl App {
                 if page == Page::Backups { self.refresh_backups(); }
             }
             Message::ToggleTheme => self.dark = !self.dark,
+            Message::DismissNotice => self.notice = None,
             Message::Refresh => {
                 self.reload();
                 self.refresh_backups();
@@ -967,8 +969,12 @@ impl App {
         };
         let mut main = column![top].spacing(16).width(Length::Fill).height(Length::Fill);
         if let Some(notice) = &self.notice {
-            main = main.push(container(text(notice.as_str()).size(13))
-                .padding(12).style(container::rounded_box).width(Length::Fill));
+            main = main.push(row![
+                container(text(notice.as_str()).size(13))
+                    .padding(12).style(container::rounded_box).width(Length::Fill),
+                button("Dismiss").on_press(Message::DismissNotice)
+                    .style(button::secondary),
+            ].spacing(8));
         }
         if self.restore_pending {
             main = main.push(container(
@@ -1077,6 +1083,18 @@ impl App {
         content.push(list).into()
     }
 
+    fn sort_label(&self, label: &'static str, field: DebtSort) -> String {
+        if self.sort == field {
+            format!("{} {}", label, if matches!(self.sort_order, SortOrder::Asc) {
+                "↑"
+            } else {
+                "↓"
+            })
+        } else {
+            label.to_owned()
+        }
+    }
+
     fn debts_screen(&self) -> Element<'_, Message> {
         let mut list = column![
             row![
@@ -1088,13 +1106,17 @@ impl App {
             ].spacing(8),
             row![
                 text("Sort:").size(13),
-                button("Person").on_press(Message::ChangeSort(DebtSort::Person))
+                button(self.sort_label("Person", DebtSort::Person))
+                    .on_press(Message::ChangeSort(DebtSort::Person))
                     .style(button::secondary),
-                button("Date").on_press(Message::ChangeSort(DebtSort::OpenedOn))
+                button(self.sort_label("Date", DebtSort::OpenedOn))
+                    .on_press(Message::ChangeSort(DebtSort::OpenedOn))
                     .style(button::secondary),
-                button("Amount").on_press(Message::ChangeSort(DebtSort::Principal))
+                button(self.sort_label("Amount", DebtSort::Principal))
+                    .on_press(Message::ChangeSort(DebtSort::Principal))
                     .style(button::secondary),
-                button("Remaining").on_press(Message::ChangeSort(DebtSort::Remaining))
+                button(self.sort_label("Remaining", DebtSort::Remaining))
+                    .on_press(Message::ChangeSort(DebtSort::Remaining))
                     .style(button::secondary),
             ].spacing(6),
         ].spacing(12);
