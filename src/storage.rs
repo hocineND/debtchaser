@@ -1,7 +1,10 @@
-use rusqlite::{Connection, Result as SqlResult};
+use rusqlite::{Connection, OptionalExtension, Result as SqlResult};
 use std::{env, fs, io, path::{Path, PathBuf}};
 
-const MIGRATION: &str = include_str!("../migrations/001_initial.sql");
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/001_initial.sql")),
+    (2, include_str!("../migrations/002_history.sql")),
+];
 
 pub fn default_database_path() -> io::Result<PathBuf> {
     let base = env::var_os("LOCALAPPDATA")
@@ -19,7 +22,22 @@ pub fn open(path: &Path) -> SqlResult<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     let tx = conn.transaction()?;
-    tx.execute_batch(MIGRATION)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );"
+    )?;
+    for &(version, sql) in MIGRATIONS {
+        let installed: Option<i64> = tx.query_row(
+            "SELECT version FROM schema_migrations WHERE version = ?1",
+            [version], |r| r.get(0),
+        ).optional()?;
+        if installed.is_none() {
+            tx.execute_batch(sql)?;
+            tx.execute("INSERT INTO schema_migrations(version) VALUES(?1)", [version])?;
+        }
+    }
     tx.commit()?;
     Ok(conn)
 }
@@ -28,10 +46,20 @@ pub fn open(path: &Path) -> SqlResult<Connection> {
 mod tests {
     use super::*;
     #[test]
-    fn creates_database_and_schema() {
+    fn creates_database_and_schema_idempotently() {
         let dir = tempfile::tempdir().unwrap();
-        let db = open(&dir.path().join("test.sqlite3")).unwrap();
-        let count: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='payments'", [], |r| r.get(0)).unwrap();
+        let path = dir.path().join("test.sqlite3");
+        let db = open(&path).unwrap();
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='payments'",
+            [], |r| r.get(0)
+        ).unwrap();
         assert_eq!(count, 1);
+        let versions: i64 = db.query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0)).unwrap();
+        assert_eq!(versions, 2);
+        drop(db);
+        let db = open(&path).unwrap();
+        let versions_again: i64 = db.query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0)).unwrap();
+        assert_eq!(versions_again, 2);
     }
 }
