@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 calamine = { version = "0.39", features = ["chrono"] }
+encoding_rs = "0.8"
 csv = "1.4"
 rfd = "0.18"
 sha2 = "0.10"
