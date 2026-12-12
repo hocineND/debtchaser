@@ -42,7 +42,7 @@ pub struct DebtFilter<'a> {
     pub order: SortOrder,
 }
 
-impl Default for DebtFilter<'_> {
+impl<'a> Default for DebtFilter<'a> {
     fn default() -> Self {
         Self {
             direction: None,
