@@ -19,13 +19,16 @@ pub struct Balance { pub principal_cents: i64, pub paid_cents: i64, pub remainin
 fn invalid() -> rusqlite::Error { rusqlite::Error::InvalidQuery }
 pub(crate) fn check_date(date: &str) -> Result<()> {
     let b = date.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' { return Err(invalid()); }
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' ||
+        !b.iter().enumerate().all(|(i, ch)| i == 4 || i == 7 || ch.is_ascii_digit()) {
+        return Err(invalid());
+    }
     let parts: Vec<_> = date.split('-').map(str::parse::<u32>).collect();
     if parts.len() != 3 || parts.iter().any(|x| x.is_err()) { return Err(invalid()); }
-    let (year, month, day) = (parts[0].as_ref().unwrap(), parts[1].as_ref().unwrap(), parts[2].as_ref().unwrap());
-    let leap = *year % 4 == 0 && (*year % 100 != 0 || *year % 400 == 0);
+    let (year, month, day) = (*parts[0].as_ref().unwrap(), *parts[1].as_ref().unwrap(), *parts[2].as_ref().unwrap());
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let days = match month { 1|3|5|7|8|10|12 => 31, 4|6|9|11 => 30, 2 => if leap {29} else {28}, _ => return Err(invalid()) };
-    if *year == 0 || *day == 0 || *day > days { return Err(invalid()); }
+    if year == 0 || day == 0 || day > days { return Err(invalid()); }
     Ok(())
 }
 pub fn create_person(db: &Connection, name: &str) -> Result<i64> {
