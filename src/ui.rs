@@ -130,6 +130,7 @@ enum Message {
     ReviewBankApprovals,
     CancelBankApprovals,
     ConfirmBankApprovals,
+    ShowMoreBankRows,
 }
 
 pub fn run() -> iced::Result {
@@ -186,6 +187,7 @@ struct App {
     bank_debts: Vec<DebtRow>,
     bank_selected: BTreeMap<usize, BankSelection>,
     bank_confirming: bool,
+    bank_show_count: usize,
 }
 
 impl App {
@@ -244,6 +246,7 @@ impl App {
             bank_debts: Vec::new(),
             bank_selected: BTreeMap::new(),
             bank_confirming: false,
+            bank_show_count: 40,
         };
         app.reload();
         app
@@ -559,6 +562,7 @@ impl App {
                         .and_then(|db| bank::preview(db, &path));
                     self.bank_selected.clear();
                     self.bank_confirming = false;
+                    self.bank_show_count = 40;
                     match result {
                         Ok(preview) => {
                             let available = preview.rows.iter().filter(|r| r.selectable()).count();
@@ -630,6 +634,12 @@ impl App {
                 }
             }
             Message::CancelBankApprovals => self.bank_confirming = false,
+            Message::ShowMoreBankRows => {
+                if let Some(preview) = &self.bank_preview {
+                    self.bank_show_count = self.bank_show_count.saturating_add(40)
+                        .min(preview.rows.len());
+                }
+            },
             Message::ConfirmBankApprovals => {
                 if !self.bank_confirming {
                     self.notice = Some("Review your selected bank payments before confirmation.".into());
@@ -1240,6 +1250,7 @@ impl App {
             content = content.push(container(review).padding(18)
                 .style(container::rounded_box).width(Length::Fill));
         }
+        content = content.push(self.bank_import_screen());
         let exports = container(column![
             text("Export a local backup copy").size(21),
             text("German CSV: semicolon-separated, UTF-8 BOM, exact decimal cents.").size(13),
@@ -1254,6 +1265,187 @@ impl App {
         ].spacing(10)).padding(18).style(container::rounded_box)
             .width(Length::Fill);
         content.push(exports).into()
+    }
+
+    fn bank_import_screen(&self) -> Element<'_, Message> {
+        let header = container(column![
+            text("Sparkasse: review bank transactions").size(21),
+            text("Local CSV-CAMT export only. Ordinary bank spending is never classified as a debt payment automatically.").size(13),
+            text("1. Open a CSV file   2. Choose a debt for each intended installment   3. Review and confirm").size(13),
+            text("Suggestions are not selections. Duplicate or unbooked rows cannot be approved.").size(12),
+            button("Choose Sparkasse CSV-CAMT")
+                .on_press(Message::LoadBank).style(button::primary).padding(12),
+        ].spacing(10)).padding(18).style(container::rounded_box)
+            .width(Length::Fill);
+        let mut content = column![header].spacing(12).width(Length::Fill);
+        let Some(preview) = &self.bank_preview else {
+            return content.into();
+        };
+        let selectable = preview.rows.iter().filter(|row| row.selectable()).count();
+        let duplicates = preview.rows.iter().filter(|row| row.duplicate != bank::Duplicate::No).count();
+        content = content.push(
+            container(column![
+                text(format!("Bank preview: {}", preview.filename)).size(20),
+                text(format!(
+                    "{} transactions · {} eligible · {} duplicate row(s) · {} currently selected",
+                    preview.rows.len(), selectable, duplicates, self.bank_selected.len()
+                )).size(13),
+                text("Only selections you approve are considered for import. All other bank transactions are ignored.").size(12),
+                button("Discard this bank preview").on_press(Message::DiscardBank)
+                    .style(button::secondary),
+            ].spacing(8)).style(container::rounded_box).padding(14).width(Length::Fill)
+        );
+        for warning in preview.warnings.iter().take(12) {
+            content = content.push(text(warning.as_str()).size(12));
+        }
+        if preview.warnings.len() > 12 {
+            content = content.push(text(format!(
+                "{} additional parsing warnings.", preview.warnings.len() - 12,
+            )).size(12));
+        }
+        for row in preview.rows.iter().take(self.bank_show_count) {
+            let index = row.index;
+            let direction = if row.direction() == Direction::IOwe {
+                "Outgoing → payment of what I owe"
+            } else {
+                "Incoming → repayment received"
+            };
+            let mut card = column![
+                row![
+                    text(if row.counterparty.is_empty() { "Unknown counterparty" }
+                        else { row.counterparty.as_str() }).size(17).width(Length::Fill),
+                    text(locale::euro(row.signed_cents)).size(17),
+                ].spacing(10),
+                text(format!("{} · {}", locale::german_date(&row.booking_date), direction)).size(12),
+            ].spacing(7);
+            if !row.purpose.is_empty() {
+                card = card.push(text(row.purpose.as_str()).size(13));
+            }
+            if !row.booking_type.is_empty() {
+                card = card.push(text(format!("Booking type: {}", row.booking_type)).size(12));
+            }
+            match row.duplicate {
+                bank::Duplicate::AlreadyImported => {
+                    card = card.push(text("Already imported — blocked.").size(12));
+                }
+                bank::Duplicate::RepeatedInFile => {
+                    card = card.push(text("Duplicate row in this bank file — blocked.").size(12));
+                }
+                bank::Duplicate::No => {
+                    if !row.booked {
+                        card = card.push(text("Not confirmed as booked / EUR — blocked.").size(12));
+                    }
+                }
+            }
+            if row.selectable() {
+                if let Some(id) = row.suggested_debt {
+                    if let Some(debt) = self.bank_debts.iter().find(|debt| debt.id == id) {
+                        card = card.push(text(format!(
+                            "Possible match: {} — {} remaining. You must still choose it.",
+                            debt.person_name, locale::euro(debt.remaining_cents),
+                        )).size(12));
+                    }
+                }
+                let choices: Vec<BankDebtChoice> = self.bank_debts.iter()
+                    .filter(|debt| !debt.archived
+                        && debt.direction == row.direction()
+                        && debt.remaining_cents >= row.amount_cents())
+                    .map(|debt| BankDebtChoice {
+                        id: debt.id,
+                        label: format!("{} · {} remaining · #{}",
+                            debt.person_name, locale::euro(debt.remaining_cents), debt.id),
+                    }).collect();
+                let selected = self.bank_selected.get(&index);
+                let current = selected.and_then(|selected|
+                    choices.iter().find(|choice| choice.id == selected.debt_id).cloned()
+                );
+                if choices.is_empty() {
+                    card = card.push(text(
+                        "No eligible debt fits this payment. Create or update a debt first."
+                    ).size(12));
+                } else {
+                    card = card.push(row![
+                        pick_list(choices, current, move |choice|
+                            Message::ChooseBankDebt(index, choice))
+                            .width(Length::Fill),
+                        button("Skip").on_press(Message::ClearBankDebt(index))
+                            .style(button::secondary),
+                    ].spacing(9));
+                }
+                if let Some(selected) = selected {
+                    if selected.possible_manual_duplicate {
+                        card = card.push(text(
+                            "Possible duplicate: this debt already has a payment of the same amount on this date."
+                        ).size(12));
+                        card = card.push(button(
+                            if selected.allow_manual_duplicate {
+                                "Acknowledged: keep both payments"
+                            } else {
+                                "I reviewed this: allow an additional payment"
+                            }
+                        ).on_press(Message::ToggleBankManualOverride(index))
+                            .style(button::secondary));
+                    } else {
+                        card = card.push(text("Selected for final review — not yet imported.").size(12));
+                    }
+                }
+            }
+            content = content.push(container(card).padding(15)
+                .style(container::rounded_box).width(Length::Fill));
+        }
+        if self.bank_show_count < preview.rows.len() {
+            content = content.push(button(format!(
+                "Show next 40 bank rows ({} remaining)",
+                preview.rows.len() - self.bank_show_count,
+            )).on_press(Message::ShowMoreBankRows).style(button::secondary));
+        }
+        let count = self.bank_selected.len();
+        let mut outgoing: i64 = 0;
+        let mut incoming: i64 = 0;
+        let mut overflow = false;
+        for row in &preview.rows {
+            if self.bank_selected.contains_key(&row.index) {
+                let current = if row.direction() == Direction::IOwe {
+                    &mut outgoing
+                } else {
+                    &mut incoming
+                };
+                if let Some(new_value) = current.checked_add(row.amount_cents()) {
+                    *current = new_value;
+                } else {
+                    overflow = true;
+                }
+            }
+        }
+        content = content.push(container(column![
+            text("Confirm selected installments").size(19),
+            text(format!(
+                "{} manually selected · {} outgoing · {} incoming",
+                count, locale::euro(outgoing), locale::euro(incoming)
+            )).size(13),
+            text("Your selection is not final until you confirm below.").size(12),
+            if self.bank_confirming {
+                let mut confirm = button("Confirm and record selected payments")
+                    .style(button::primary).padding(12);
+                if count > 0 && !overflow {
+                    confirm = confirm.on_press(Message::ConfirmBankApprovals);
+                }
+                row![
+                    button("Back to review").on_press(Message::CancelBankApprovals)
+                        .style(button::secondary),
+                    confirm,
+                ].spacing(10)
+            } else {
+                row![
+                    button("Review selected payments")
+                        .on_press(Message::ReviewBankApprovals)
+                        .style(button::primary)
+                        .padding(12),
+                ]
+            },
+            text("A duplicate or overpayment found during saving rejects the whole batch.").size(12),
+        ].spacing(10)).padding(18).style(container::rounded_box).width(Length::Fill));
+        content.into()
     }
 
 }
