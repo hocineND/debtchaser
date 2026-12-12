@@ -338,11 +338,35 @@ impl App {
         }
     }
 
+    fn refresh_backups(&mut self) {
+        if let Some(path) = self.database_path.as_ref() {
+            match recovery::list_backups(path) {
+                Ok(backups) => self.backups = backups,
+                Err(error) => self.notice = Some(format!("Could not list local backups: {error}")),
+            }
+        }
+    }
+
+    fn backup_after_change(&mut self) -> Option<String> {
+        let (Some(db), Some(path)) = (self.db.as_ref(), self.database_path.as_ref()) else {
+            return Some("Local database is unavailable; no backup was created".into());
+        };
+        match recovery::auto_backup(db, path) {
+            Ok(Some(_)) => { self.refresh_backups(); None }
+            Ok(None) => None,
+            Err(error) => Some(error),
+        }
+    }
+
     fn finish(&mut self, result: Result<(), String>, confirmation: &'static str) -> bool {
         match result {
             Ok(()) => {
                 self.reload();
-                self.notice = Some(confirmation.into());
+                let backup_warning = self.backup_after_change();
+                self.notice = Some(match backup_warning {
+                    None => confirmation.into(),
+                    Some(error) => format!("{confirmation} Warning: automatic backup failed: {error}"),
+                });
                 true
             }
             Err(error) => {
@@ -353,10 +377,34 @@ impl App {
     }
 
     fn update(&mut self, message: Message) {
+        if self.restore_pending && matches!(&message,
+            Message::SavePerson
+                | Message::SetPersonArchived(..)
+                | Message::SavePersonEdit
+                | Message::SaveDebt
+                | Message::SetDebtArchived(..)
+                | Message::SaveDebtEdit
+                | Message::SavePayment
+                | Message::SaveCorrection
+                | Message::ConfirmReversal
+                | Message::ConfirmLegacy
+                | Message::ConfirmBankApprovals
+        ) {
+            self.notice = Some(
+                "A database restore is queued. Restart DebtChaser or cancel the pending restore before editing records.".into()
+            );
+            return;
+        }
         match message {
-            Message::Navigate(page) => self.page = page,
+            Message::Navigate(page) => {
+                self.page = page;
+                if page == Page::Backups { self.refresh_backups(); }
+            }
             Message::ToggleTheme => self.dark = !self.dark,
-            Message::Refresh => self.reload(),
+            Message::Refresh => {
+                self.reload();
+                self.refresh_backups();
+            },
             Message::PersonSearch(value) => self.people_search = value,
             Message::DebtSearch(value) => {
                 self.debts_search = value;
@@ -774,6 +822,7 @@ impl App {
             self.nav_button("Debts & installments", Page::Debts),
             self.nav_button("Transactions", Page::Transactions),
             self.nav_button("Import / Export", Page::ImportExport),
+            self.nav_button("Backups & recovery", Page::Backups),
             text(""),
             button(if self.dark { "Light appearance" } else { "Dark appearance" })
                 .on_press(Message::ToggleTheme)
@@ -792,6 +841,7 @@ impl App {
             Page::Debts => ("Debts", "Every obligation, installment, and outstanding amount."),
             Page::Transactions => ("Transactions", "Every payment, correction and reversal."),
             Page::ImportExport => ("Import / Export", "Migrate your old workbook or save local CSV copies."),
+            Page::Backups => ("Backups & recovery", "Offline snapshots, history and guarded database restoration."),
         };
         let top = row![
             column![text(heading).size(28), text(subtitle).size(14)].spacing(4)
@@ -804,11 +854,17 @@ impl App {
             Page::Debts => self.debts_screen(),
             Page::Transactions => self.transactions_screen(),
             Page::ImportExport => self.import_export_screen(),
+            Page::Backups => self.backup_screen(),
         };
         let mut main = column![top].spacing(16).width(Length::Fill).height(Length::Fill);
         if let Some(notice) = &self.notice {
             main = main.push(container(text(notice.as_str()).size(13))
                 .padding(12).style(container::rounded_box).width(Length::Fill));
+        }
+        if self.restore_pending {
+            main = main.push(container(
+                text("RESTORE QUEUED — Financial editing is locked. Restart the app to restore, or cancel the queued restore in Backups & recovery.").size(13)
+            ).padding(12).style(container::rounded_box).width(Length::Fill));
         }
         main = main.push(scrollable(content).height(Length::Fill));
         row![
