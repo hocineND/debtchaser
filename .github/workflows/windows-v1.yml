@@ -46,16 +46,23 @@ jobs:
           }
           Write-Host 'Version 1.0.0 is ready for first Windows validation.'
 
-      - name: First compile and run fictional-data tests
+      - name: Require committed Cargo.lock before public builds
         shell: pwsh
         run: |
-          cargo test --release
+          if (-not (Test-Path 'Cargo.lock')) {
+            throw 'Cargo.lock is missing. Run the first v1 build locally, review dependencies and commit the lockfile first.'
+          }
+
+      - name: First CI compile and run fictional-data tests
+        shell: pwsh
+        run: |
+          cargo test --release --locked
           if ($LASTEXITCODE -ne 0) { throw 'Tests failed. Release aborted.' }
 
       - name: Build Windows release executable
         shell: pwsh
         run: |
-          cargo build --release
+          cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { throw 'Compilation failed. Release aborted.' }
           if (-not (Test-Path 'target/release/debtchaser.exe')) {
             throw 'Windows executable not found. Release aborted.'
