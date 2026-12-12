@@ -6,7 +6,7 @@ use crate::{catalog::{self, DebtFilter}, history, ledger::Direction, locale};
 fn cell(value: &str) -> String {
     // Excel/OnlyOffice can interpret formula-looking text as executable formulas.
     // Escape before CSV encoding. Preserve full text (including quotes/newlines).
-    if value.trim_start().starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    if value.trim_start().chars().next().is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r')) {
         format!("'{value}")
     } else {
         value.to_owned()
