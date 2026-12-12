@@ -626,14 +626,22 @@ impl App {
                         .ok_or_else(|| "Choose a workbook to preview first.".to_owned())?;
                     let db = self.db.as_mut()
                         .ok_or_else(|| "Local database is unavailable.".to_owned())?;
+                    let path = self.database_path.as_ref()
+                        .ok_or_else(|| "Local database path is unavailable.".to_owned())?;
+                    recovery::backup_now(db, path)
+                        .map_err(|e| format!("Import cancelled: pre-import safety backup failed: {e}"))?;
                     legacy::commit(db, preview)
                 })();
                 match result {
                     Ok((debts, payments)) => {
                         self.import_preview = None;
                         self.reload();
+                        let warning = self.backup_after_change();
+                        self.refresh_backups();
                         self.notice = Some(format!(
-                            "Imported {debts} debts and {payments} dated payments.                              Older undated payments were preserved as opening balances."
+                            "Imported {debts} debts and {payments} dated payments. Older undated payments stay as opening balances.{}",
+                            warning.map(|error| format!(" Backup warning: {error}"))
+                                .unwrap_or_default()
                         ));
                     }
                     Err(error) => self.notice = Some(format!("Nothing imported: {error}")),
@@ -761,6 +769,10 @@ impl App {
                             .ok_or_else(|| "No bank file is being reviewed.".to_owned())?;
                         let db = self.db.as_mut()
                             .ok_or_else(|| "Local database is unavailable.".to_owned())?;
+                        let path = self.database_path.as_ref()
+                            .ok_or_else(|| "Local database path is unavailable.".to_owned())?;
+                        recovery::backup_now(db, path)
+                            .map_err(|e| format!("Bank import cancelled: safety backup failed: {e}"))?;
                         bank::commit(db, preview, &approvals)
                     })();
                     self.bank_confirming = false;
@@ -769,8 +781,12 @@ impl App {
                             self.bank_preview = None;
                             self.bank_selected.clear();
                             self.reload();
+                            let warning = self.backup_after_change();
+                            self.refresh_backups();
                             self.notice = Some(format!(
-                                "{imported} bank transaction(s) recorded as repayments."
+                                "{imported} bank transaction(s) recorded as repayments.{}",
+                                warning.map(|error| format!(" Backup warning: {error}"))
+                                    .unwrap_or_default()
                             ));
                         }
                         Err(error) => self.notice = Some(format!(
