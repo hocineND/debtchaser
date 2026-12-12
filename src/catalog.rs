@@ -174,6 +174,18 @@ pub fn list_debts(db: &Connection, filter: &DebtFilter<'_>) -> Result<Vec<DebtRo
         DebtSort::Remaining => "b.remaining_cents",
     };
     let order = match filter.order { SortOrder::Asc => "ASC", SortOrder::Desc => "DESC" };
+    // Historical spreadsheet debts have no verified opening date. Keep these
+    // undated records *last*, regardless of date sort direction.
+    let date_unknown_last = if matches!(filter.sort, DebtSort::OpenedOn) {
+        "d.opened_on_known ASC," // known = 1, unknown = 0; invert below
+    } else {
+        ""
+    };
+    let date_unknown_last = if date_unknown_last.is_empty() {
+        ""
+    } else {
+        "d.opened_on_known DESC,"
+    };
     let sql = format!(
         "SELECT d.id,d.person_id,p.name,d.direction,b.principal_cents,b.paid_cents,
                 b.remaining_cents,d.opened_on,d.description,d.archived,
@@ -184,7 +196,7 @@ pub fn list_debts(db: &Connection, filter: &DebtFilter<'_>) -> Result<Vec<DebtRo
          WHERE (?1 = 1 OR (d.archived = 0 AND p.archived = 0))
            AND (?2 IS NULL OR d.direction = ?2)
            AND (?3 IS NULL OR instr(lower(p.name || ' ' || d.description), lower(?3)) > 0)
-         ORDER BY {sort} {order}, d.id ASC"
+         ORDER BY {date_unknown_last} {sort} {order}, d.id ASC"
     );
     let search = filter.search.map(str::trim).filter(|s| !s.is_empty());
     let direction = filter.direction.map(Direction::as_str);
@@ -217,6 +229,23 @@ pub fn get_balance(db: &Connection, debt_id: i64) -> Result<Option<Balance>> {
 mod tests {
     use super::*;
     use crate::ledger::{create_debt, create_person, record_payment, Method};
+
+    #[test]
+    fn unknown_legacy_dates_sort_last_in_both_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::storage::open(&dir.path().join("sort.sqlite3")).unwrap();
+        let person = create_person(&db, "Fictional Person").unwrap();
+        let old = create_debt(&db, person, Direction::IOwe, 1_000, "1970-01-01", "").unwrap();
+        db.execute("UPDATE debts SET opened_on_known = 0 WHERE id = ?1", [old]).unwrap();
+        let dated = create_debt(&db, person, Direction::IOwe, 2_000, "2026-03-01", "").unwrap();
+        for order in [SortOrder::Asc, SortOrder::Desc] {
+            let filter = DebtFilter {
+                sort: DebtSort::OpenedOn, order, ..DebtFilter::default()
+            };
+            let rows = list_debts(&db, &filter).unwrap();
+            assert_eq!(rows.iter().map(|d| d.id).collect::<Vec<_>>(), vec![dated, old]);
+        }
+    }
 
     #[test]
     fn editing_a_settled_archived_principal_reopens_the_obligation() {
