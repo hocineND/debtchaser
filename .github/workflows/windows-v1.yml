@@ -1,0 +1,91 @@
+# MANUAL ONLY: no push, pull_request, release, or scheduled triggers.
+# This becomes available in GitHub's Actions UI after merging into main.
+name: DebtChaser Windows v1 (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_draft_release:
+        description: "After successful tests, prepare a DRAFT v1.0.0 GitHub Release?"
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: debtchaser-windows-v1
+  cancel-in-progress: false
+
+jobs:
+  windows-v1:
+    name: Test and package Windows x64
+    runs-on: windows-latest
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch clean public source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Require v1.0.0 before any build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content -Raw 'Cargo.toml'
+          $package = ($manifest -split '(?m)^\[dependencies\]')[0]
+          if ($package -notmatch '(?m)^version\s*=\s*"1\.0\.0"\s*$') {
+            throw 'Not version 1.0.0. Explicitly update Cargo.toml before running this workflow.'
+          }
+          Write-Host 'Version 1.0.0 is ready for first Windows validation.'
+
+      - name: First compile and run fictional-data tests
+        shell: pwsh
+        run: |
+          cargo test --release
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed. Release aborted.' }
+
+      - name: Build Windows release executable
+        shell: pwsh
+        run: |
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation failed. Release aborted.' }
+          if (-not (Test-Path 'target/release/debtchaser.exe')) {
+            throw 'Windows executable not found. Release aborted.'
+          }
+
+      - name: Package portable EXE and checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force 'dist' | Out-Null
+          Copy-Item 'target/release/debtchaser.exe' 'dist/DebtChaser.exe'
+          Compress-Archive -LiteralPath 'dist/DebtChaser.exe' -DestinationPath 'dist/DebtChaser-v1.0.0-windows-x64.zip' -Force
+          $checksum = (Get-FileHash -Algorithm SHA256 'dist/DebtChaser-v1.0.0-windows-x64.zip').Hash.ToLowerInvariant()
+          "$checksum  DebtChaser-v1.0.0-windows-x64.zip" | Set-Content -Encoding ascii 'dist/SHA256SUMS.txt'
+
+      - name: Save build output as Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DebtChaser-v1.0.0-windows-x64
+          path: |
+            dist/DebtChaser-v1.0.0-windows-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create DRAFT GitHub Release (explicit opt-in only)
+        if: inputs.create_draft_release == true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.0.0 'dist/DebtChaser-v1.0.0-windows-x64.zip' 'dist/SHA256SUMS.txt' --draft --title 'DebtChaser v1.0.0' --notes 'First Windows release candidate. Review the build and test reports before publishing.'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create draft release.' }
