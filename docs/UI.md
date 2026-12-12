@@ -9,6 +9,7 @@ Target: **Iced 0.14**, Rust and SQLite, offline-only.
 - **Debts:** add/search/sort debts, edit principal/date/description, record installments and notes, archive paid-up debts.
 - **Transactions:** chronological payment history with search, an option to include reversed entries, and two-step correction/reversal controls.
 - **Import / Export:** local .xlsx/.ods preview of historical debt/payment sheets; review, cancel or atomic one-time confirmation; CSV export of debts and transactions.
+- **Sparkasse CSV-CAMT:** local bank statement preview, suggestions without auto-selection, repeated/imported fingerprint checks, suspected manual-payment and legacy-opening-balance warnings, per-row debt assignment, and separate review/commit actions.
 
 ## Safety and interaction principles
 
@@ -25,6 +26,7 @@ Target: **Iced 0.14**, Rust and SQLite, offline-only.
 - Imports with missing headers, ambiguous person-to-debt assignments or inconsistent totals are refused rather than silently dropping data.
 - One historical workbook migration per local database; a second import is blocked to prevent accidental duplication.
 - CSV exports can contain private financial records. Save them outside any public repository.
+- Sparkasse CSV preview is read-only. User approvals are validated atomically and only minimal transaction fingerprints are stored with committed repayments. See [bank import safety](BANK_IMPORT.md).
 
 ## Validation deferred to v1
 
@@ -36,5 +38,6 @@ The UI has not been compiled or run. Before releasing the first executable:
 4. Verify that changing a payment does not lose its original record, reason or replacement link.
 5. Validate workbook import against an offline **copy** of the legacy workbook, including cached formulas, date cell types, opening paid amounts, receivables and duplicate rejection.
 6. Confirm CSV opens correctly in OnlyOffice, with correct locale and no executable-formula injection.
-7. Verify the app works offline and stores databases outside the public repo.
-8. Only then produce and publish the Windows executable.
+7. Test Sparkasse CSV V8/V2 header variants, encodings, duplicate detection, manual assignments, and two-stage confirmation with fictional statements.
+8. Verify the app works offline and stores databases outside the public repo.
+9. Only then produce and publish the Windows executable.
