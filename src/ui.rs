@@ -300,6 +300,27 @@ impl App {
                         .map(|_| ()).map_err(|e| format!("Cannot change person archive status (open debts must remain visible): {e}")));
                 self.finish(result, "Person updated.");
             }
+            Message::StartPersonEdit(id) => {
+                if let Some(person) = self.people.iter().find(|p| p.id == id) {
+                    self.editing_person = Some(id);
+                    self.person_edit_name = person.name.clone();
+                    self.person_edit_notes = person.notes.clone();
+                }
+            }
+            Message::PersonEditName(value) => self.person_edit_name = value,
+            Message::PersonEditNotes(value) => self.person_edit_notes = value,
+            Message::CancelPersonEdit => self.editing_person = None,
+            Message::SavePersonEdit => {
+                let result = (|| {
+                    let id = self.editing_person.ok_or_else(|| "Choose a person to edit.".to_owned())?;
+                    let db = self.db.as_ref().ok_or_else(|| "Database unavailable".to_owned())?;
+                    let changed = catalog::edit_person(db, id, &self.person_edit_name, &self.person_edit_notes)
+                        .map_err(|e| format!("Could not update person: {e}"))?;
+                    if !changed { return Err("Person no longer exists.".to_owned()); }
+                    Ok(())
+                })();
+                if self.finish(result, "Person changes saved.") { self.editing_person = None; }
+            }
             Message::ChoosePerson(person) => self.selected_person = Some(person),
             Message::ChooseDirection(value) => self.direction = value,
             Message::DebtAmount(value) => self.debt_amount = value,
@@ -333,9 +354,35 @@ impl App {
                 }
                 self.reload();
             }
+            Message::StartDebtEdit(id) => {
+                if let Some(debt) = self.debts.iter().find(|d| d.id == id) {
+                    self.editing_debt = Some(id);
+                    self.debt_edit_amount = locale::euro(debt.principal_cents);
+                    self.debt_edit_date = locale::german_date(&debt.opened_on);
+                    self.debt_edit_description = debt.description.clone();
+                }
+            }
+            Message::DebtEditAmount(value) => self.debt_edit_amount = value,
+            Message::DebtEditDate(value) => self.debt_edit_date = value,
+            Message::DebtEditDescription(value) => self.debt_edit_description = value,
+            Message::CancelDebtEdit => self.editing_debt = None,
+            Message::SaveDebtEdit => {
+                let result = (|| {
+                    let id = self.editing_debt.ok_or_else(|| "Choose a debt to edit.".to_owned())?;
+                    let amount = locale::euro_cents(&self.debt_edit_amount).map_err(str::to_owned)?;
+                    let date = locale::iso_date(&self.debt_edit_date).map_err(str::to_owned)?;
+                    let db = self.db.as_mut().ok_or_else(|| "Database unavailable".to_owned())?;
+                    let changed = catalog::edit_debt(db, id, amount, &date, &self.debt_edit_description)
+                        .map_err(|e| format!("Debt change rejected. Original amount cannot be less than payments: {e}"))?;
+                    if !changed { return Err("Debt no longer exists.".to_owned()); }
+                    Ok(())
+                })();
+                if self.finish(result, "Debt changes saved.") { self.editing_debt = None; }
+            }
             Message::SelectDebt(id) => self.selected_debt = Some(id),
             Message::PaymentAmount(value) => self.payment_amount = value,
             Message::PaymentDate(value) => self.payment_date = value,
+            Message::PaymentNotes(value) => self.payment_notes = value,
             Message::ChoosePaymentMethod(method) => self.payment_method = method,
             Message::SavePayment => {
                 let result = (|| {
@@ -343,12 +390,13 @@ impl App {
                     let amount = locale::euro_cents(&self.payment_amount).map_err(str::to_owned)?;
                     let date = locale::iso_date(&self.payment_date).map_err(str::to_owned)?;
                     let db = self.db.as_mut().ok_or_else(|| "Database unavailable".to_owned())?;
-                    ledger::record_payment(db, debt_id, amount, &date, self.payment_method.into(), "")
+                    ledger::record_payment(db, debt_id, amount, &date, self.payment_method.into(), &self.payment_notes)
                         .map(|_| ()).map_err(|e| format!("Payment not saved (check the remaining balance): {e}"))
                 })();
                 if self.finish(result, "Installment recorded.") {
                     self.payment_amount.clear();
                     self.payment_date.clear();
+                    self.payment_notes.clear();
                 }
             }
             Message::SetDebtArchived(id, archived) => {
@@ -356,6 +404,69 @@ impl App {
                     .and_then(|db| catalog::set_debt_archived(db, id, archived)
                         .map(|_| ()).map_err(|e| format!("Cannot archive an unpaid debt: {e}")));
                 self.finish(result, "Debt updated.");
+            }
+            Message::HistorySearch(value) => self.history_search = value,
+            Message::ToggleReversed => self.show_reversed = !self.show_reversed,
+            Message::StartCorrection(id) => {
+                if let Some(payment) = self.payments.iter().find(|p| p.id == id && p.reversed_at.is_none()) {
+                    self.correcting_payment = Some(id);
+                    self.correction_amount = locale::euro(payment.amount_cents);
+                    self.correction_date = locale::german_date(&payment.paid_on);
+                    self.correction_notes = payment.notes.clone();
+                    self.correction_method = payment.method.into();
+                    self.correction_reason.clear();
+                    self.pending_reversal = None;
+                }
+            }
+            Message::CorrectionAmount(value) => self.correction_amount = value,
+            Message::CorrectionDate(value) => self.correction_date = value,
+            Message::CorrectionNotes(value) => self.correction_notes = value,
+            Message::CorrectionReason(value) => self.correction_reason = value,
+            Message::CorrectionMethod(value) => self.correction_method = value,
+            Message::CancelCorrection => self.correcting_payment = None,
+            Message::SaveCorrection => {
+                let result = (|| {
+                    let payment = self.correcting_payment.ok_or_else(|| "Choose a payment.".to_owned())?;
+                    let amount = locale::euro_cents(&self.correction_amount).map_err(str::to_owned)?;
+                    let date = locale::iso_date(&self.correction_date).map_err(str::to_owned)?;
+                    if self.correction_reason.trim().is_empty() {
+                        return Err("A correction reason is required for the audit history.".to_owned());
+                    }
+                    let db = self.db.as_mut().ok_or_else(|| "Database unavailable".to_owned())?;
+                    ledger::replace_payment(db, payment, amount, &date,
+                        self.correction_method.into(), &self.correction_notes, &self.correction_reason)
+                        .map(|_| ()).map_err(|e| format!("Correction rejected; no changes were saved: {e}"))
+                })();
+                if self.finish(result, "Payment corrected; original record preserved.") {
+                    self.correcting_payment = None;
+                    self.correction_reason.clear();
+                }
+            }
+            Message::RequestReversal(id) => {
+                if self.payments.iter().any(|p| p.id == id && p.reversed_at.is_none()) {
+                    self.pending_reversal = Some(id);
+                    self.reversal_reason.clear();
+                    self.correcting_payment = None;
+                }
+            }
+            Message::ReversalReason(value) => self.reversal_reason = value,
+            Message::CancelReversal => self.pending_reversal = None,
+            Message::ConfirmReversal => {
+                let result = (|| {
+                    let id = self.pending_reversal.ok_or_else(|| "Choose a payment.".to_owned())?;
+                    if self.reversal_reason.trim().is_empty() {
+                        return Err("Please explain why this payment is being reversed.".to_owned());
+                    }
+                    let db = self.db.as_mut().ok_or_else(|| "Database unavailable".to_owned())?;
+                    let changed = ledger::reverse_payment_with_reason(db, id, &self.reversal_reason)
+                        .map_err(|e| format!("Could not reverse payment: {e}"))?;
+                    if !changed { return Err("Payment is already reversed or missing.".to_owned()); }
+                    Ok(())
+                })();
+                if self.finish(result, "Payment reversed; original record preserved.") {
+                    self.pending_reversal = None;
+                    self.reversal_reason.clear();
+                }
             }
         }
     }
