@@ -1060,7 +1060,8 @@ impl App {
                         preview.warnings.len() - 12)).size(12));
                 }
             }
-            for debt in preview.debts.iter().take(40) {
+            review = review.push(text("Debts and opening balances").size(17));
+            for debt in &preview.debts {
                 review = review.push(container(column![
                     row![
                         text(debt.person.as_str()).width(Length::Fill),
@@ -1072,9 +1073,16 @@ impl App {
                         locale::euro(debt.principal), locale::euro(debt.opening_paid))).size(13),
                 ].spacing(4)).padding(10).style(container::rounded_box).width(Length::Fill));
             }
-            if preview.debts.len() > 40 {
-                review = review.push(text(format!(
-                    "Showing the first 40 of {} debts.", preview.debts.len())).size(12));
+            review = review.push(text("Dated installment transactions").size(17));
+            if preview.payments.is_empty() {
+                review = review.push(text("No dated payments found. Older undated totals are preserved separately.").size(13));
+            }
+            for payment in &preview.payments {
+                review = review.push(container(row![
+                    text(payment.person.as_str()).width(Length::Fill),
+                    text(locale::german_date(&payment.date)).size(12),
+                    text(locale::euro(payment.amount)).size(13),
+                ].spacing(10)).padding(10).style(container::rounded_box).width(Length::Fill));
             }
             let mut confirmation = button("Import these reviewed records")
                 .style(button::primary).padding(12);
