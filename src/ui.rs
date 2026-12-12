@@ -11,11 +11,11 @@ use crate::{
     dashboard::{self, Dashboard},
     history::{self, PaymentRow},
     ledger::{self, Direction, Method},
-    locale, storage,
+    legacy, export, locale, storage,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page { Overview, People, Debts, Transactions }
+enum Page { Overview, People, Debts, Transactions, ImportExport }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PersonChoice { id: i64, name: String }
@@ -106,6 +106,11 @@ enum Message {
     ReversalReason(String),
     ConfirmReversal,
     CancelReversal,
+    LoadLegacy,
+    ConfirmLegacy,
+    DiscardLegacy,
+    ExportDebts,
+    ExportPayments,
 }
 
 pub fn run() -> iced::Result {
@@ -157,6 +162,7 @@ struct App {
     correction_method: PaymentMethod,
     pending_reversal: Option<i64>,
     reversal_reason: String,
+    import_preview: Option<legacy::Preview>,
 }
 
 impl App {
@@ -210,6 +216,7 @@ impl App {
             correction_method: PaymentMethod::Sparkasse,
             pending_reversal: None,
             reversal_reason: String::new(),
+            import_preview: None,
         };
         app.reload();
         app
@@ -358,7 +365,9 @@ impl App {
                 if let Some(debt) = self.debts.iter().find(|d| d.id == id) {
                     self.editing_debt = Some(id);
                     self.debt_edit_amount = locale::euro(debt.principal_cents);
-                    self.debt_edit_date = locale::german_date(&debt.opened_on);
+                    self.debt_edit_date = if debt.opened_on_known {
+                        locale::german_date(&debt.opened_on)
+                    } else { String::new() };
                     self.debt_edit_description = debt.description.clone();
                 }
             }
@@ -492,6 +501,7 @@ impl App {
             self.nav_button("People", Page::People),
             self.nav_button("Debts & installments", Page::Debts),
             self.nav_button("Transactions", Page::Transactions),
+            self.nav_button("Import / Export", Page::ImportExport),
             text(""),
             button(if self.dark { "Light appearance" } else { "Dark appearance" })
                 .on_press(Message::ToggleTheme)
@@ -509,6 +519,7 @@ impl App {
             Page::People => ("People", "Manage everyone you lend to or borrow from."),
             Page::Debts => ("Debts", "Every obligation, installment, and outstanding amount."),
             Page::Transactions => ("Transactions", "Every payment, correction and reversal."),
+            Page::ImportExport => ("Import / Export", "Migrate your old workbook or save local CSV copies."),
         };
         let top = row![
             column![text(heading).size(28), text(subtitle).size(14)].spacing(4)
@@ -520,6 +531,7 @@ impl App {
             Page::People => self.people_screen(),
             Page::Debts => self.debts_screen(),
             Page::Transactions => self.transactions_screen(),
+            Page::ImportExport => self.import_export_screen(),
         };
         let mut main = column![top].spacing(16).width(Length::Fill).height(Length::Fill);
         if let Some(notice) = &self.notice {
@@ -689,7 +701,9 @@ impl App {
                         .size(13),
                 ].spacing(8),
                 row![
-                    text(format!("{}  ·  {}", locale::german_date(&debt.opened_on), state))
+                    text(format!("{}  ·  {}", if debt.opened_on_known {
+                        locale::german_date(&debt.opened_on)
+                    } else { "Date not recorded".into() }, state))
                         .size(12).width(Length::Fill),
                     actions,
                 ],
@@ -808,7 +822,7 @@ impl App {
             text("Original amount (EUR)").size(13),
             text_input("1.234,56", &self.debt_edit_amount)
                 .on_input(Message::DebtEditAmount).padding(10),
-            text("Opening date").size(13),
+            text("Opening date (leave blank if never recorded in the old workbook)").size(13),
             text_input("DD.MM.YYYY", &self.debt_edit_date)
                 .on_input(Message::DebtEditDate).padding(10),
             text("Description").size(13),
