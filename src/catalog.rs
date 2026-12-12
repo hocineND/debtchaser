@@ -177,14 +177,9 @@ pub fn list_debts(db: &Connection, filter: &DebtFilter<'_>) -> Result<Vec<DebtRo
     // Historical spreadsheet debts have no verified opening date. Keep these
     // undated records *last*, regardless of date sort direction.
     let date_unknown_last = if matches!(filter.sort, DebtSort::OpenedOn) {
-        "d.opened_on_known ASC," // known = 1, unknown = 0; invert below
+        "d.opened_on_known DESC," // known dates (1) before unknown dates (0)
     } else {
         ""
-    };
-    let date_unknown_last = if date_unknown_last.is_empty() {
-        ""
-    } else {
-        "d.opened_on_known DESC,"
     };
     let sql = format!(
         "SELECT d.id,d.person_id,p.name,d.direction,b.principal_cents,b.paid_cents,
