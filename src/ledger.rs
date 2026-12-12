@@ -66,8 +66,16 @@ pub fn record_payment(db: &mut Connection, debt_id: i64, amount_cents: i64, paid
     if amount_cents <= 0 { return Err(invalid()); }
     check_date(paid_on)?;
     let tx = db.transaction()?;
-    let remaining: i64 = tx.query_row("SELECT remaining_cents FROM debt_balances WHERE id=?1", [debt_id], |r| r.get(0))?;
-    if amount_cents > remaining { return Err(invalid()); }
+    let (remaining, debt_archived, person_archived): (i64, i64, i64) = tx.query_row(
+        "SELECT b.remaining_cents, d.archived, p.archived
+         FROM debt_balances b
+         JOIN debts d ON d.id = b.id
+         JOIN people p ON p.id = d.person_id WHERE b.id = ?1",
+        [debt_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if debt_archived != 0 || person_archived != 0 || amount_cents > remaining {
+        return Err(invalid());
+    }
     tx.execute("INSERT INTO payments(debt_id,amount_cents,paid_on,method,notes) VALUES (?1,?2,?3,?4,?5)",
         params![debt_id, amount_cents, paid_on, method.as_str(), notes])?;
     let id = tx.last_insert_rowid();
@@ -208,6 +216,21 @@ mod tests {
         assert_eq!(reopened, (0,0));
         assert!(replace_payment(&mut db, payment, 600, "2026-01-05", Method::Cash,
             "", "second correction").is_err());
+    }
+
+    #[test]
+    fn no_new_installments_on_archived_debts_or_people() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::storage::open(&dir.path().join("archive-guard.sqlite3")).unwrap();
+        let person = create_person(&db, "Fictional Contact").unwrap();
+        let debt = create_debt(&db, person, Direction::IOwe, 1_000, "2026-01-01", "").unwrap();
+        let payment = record_payment(&mut db, debt, 1_000, "2026-01-02", Method::Cash, "").unwrap();
+        crate::catalog::set_debt_archived(&mut db, debt, true).unwrap();
+        assert!(record_payment(&mut db, debt, 1, "2026-01-03", Method::Cash, "").is_err());
+        crate::catalog::set_person_archived(&mut db, person, true).unwrap();
+        assert!(record_payment(&mut db, debt, 1, "2026-01-03", Method::Cash, "").is_err());
+        assert!(reverse_payment(&mut db, payment).unwrap());
+        assert_eq!(balance(&db, debt).unwrap().unwrap().remaining_cents, 1_000);
     }
 
     #[test]
